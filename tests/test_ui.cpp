@@ -570,6 +570,70 @@ TEST(SketchConstraintsUi, LinesArcsConstraintsAndDimensions) {
       << err;
 }
 
+TEST(ModelSteps, ShellPatternMirrorPlanesAndParametersFromTheUi) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  drawBlock(w); // Sketch1 + Extrude1: 40 x 20 x 10
+  using Op = hcad::doc::ExtrudeOperation;
+  std::string err;
+  // Nothing selected: shell explains what to pick and adds nothing.
+  const size_t steps = w.document().features().size();
+  EXPECT_EQ(w.addShell({}, "2 mm", &err), "");
+  EXPECT_NE(err.find("Select the faces"), std::string::npos);
+  EXPECT_EQ(w.document().features().size(), steps);
+  const std::string sh = w.addShell({{"Extrude1", "Extrude1.End.R1"}}, "2 mm", &err);
+  ASSERT_FALSE(sh.empty());
+  EXPECT_EQ(err, "");
+  EXPECT_EQ(w.document().tipFeatures().size(), 1u);
+  EXPECT_TRUE(w.undo());
+  EXPECT_EQ(w.document().features().size(), steps);
+  EXPECT_TRUE(w.redo());
+
+  // Construction plane above the block, a sketch on it, joined back on.
+  const std::string pl = w.addConstruction(std::make_unique<hcad::doc::ConstructionPlaneFeature>("Plane1", hcad::kernel::SketchPlane::XY, "10 mm"), &err);
+  ASSERT_EQ(pl, "Plane1") << err;
+  const std::string sk2 = w.startSketchOnPlane(pl, &err);
+  ASSERT_FALSE(sk2.empty()) << err;
+  EXPECT_NEAR(w.sketchMode()->frame().Location().Z(), 10, 1e-9);
+  w.commands().trigger("sketch.circle");
+  w.sketchMode()->clickAt(10, 10);
+  w.sketchMode()->clickAt(12, 10);
+  w.finishSketch();
+  const std::string boss = w.addExtrude(sk2, "5 mm", Op::Join, sh, &err);
+  ASSERT_FALSE(boss.empty());
+  EXPECT_EQ(err, "");
+  // Repeat the boss three times along X, then mirror the body about YZ.
+  const std::string pat = w.addPattern(
+    std::make_unique<hcad::doc::PatternFeature>(w.document().nextId("Pattern"), hcad::doc::PatternFeature::Kind::Linear, boss, "X", "3", "10 mm", boss),
+    &err);
+  ASSERT_FALSE(pat.empty());
+  EXPECT_EQ(err, "");
+  const std::string mi = w.addMirror(std::make_unique<hcad::doc::MirrorFeature>(w.document().nextId("Mirror"), pat, "YZ"), &err);
+  ASSERT_FALSE(mi.empty());
+  EXPECT_EQ(err, "");
+  for (const auto& f : w.document().features()) EXPECT_EQ(f->error, "") << f->id();
+  // The timeline shows the new steps with their own icons.
+  for (const auto& it : w.timeline()->items()) EXPECT_FALSE(it.icon.isNull());
+  // Model commands exist and are enabled outside a sketch.
+  for (const char* id : {"create.sweep", "create.loft", "create.shell", "create.draft", "create.combine", "create.patternLinear",
+                         "create.patternCircular", "create.mirror", "construct.plane", "construct.axis", "edit.parameters"}) {
+    ASSERT_NE(w.commands().action(id), nullptr) << id;
+    EXPECT_TRUE(w.commands().action(id)->isEnabled()) << id;
+  }
+
+  // Parameter manager: add, use, rename (users follow), refuse delete while used.
+  EXPECT_EQ(w.addParameter("Wall", "3 mm", "shell wall"), "");
+  EXPECT_NE(w.addParameter("Wall", "1 mm"), "");
+  w.document().feature(sh)->param("Thickness")->expression = "Wall";
+  w.recomputeAndRefresh();
+  EXPECT_EQ(w.renameParameter("Wall", "WallThickness"), "");
+  EXPECT_EQ(w.document().feature(sh)->param("Thickness")->expression, "WallThickness");
+  EXPECT_NE(w.removeParameter("WallThickness"), "");
+  EXPECT_TRUE(w.document().parameters().find("WallThickness"));
+  EXPECT_TRUE(w.undo()); // rename undone
+  EXPECT_TRUE(w.document().parameters().find("Wall"));
+}
+
 TEST(MainWindow, RevolveFromTheUi) {
   MainWindow w(Preferences{});
   w.newEmptyProject(false);

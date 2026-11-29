@@ -174,6 +174,37 @@ RecomputeReport Document::recompute() {
   return rep;
 }
 
+std::vector<std::string> Document::parameterUsers(const std::string& name) const {
+  std::vector<std::string> out;
+  for (const auto& p : params_.parameters())
+    if (p.name != name && referencedIdentifiers(p.expression).count(name)) out.push_back(p.name);
+  for (const auto& f : features_)
+    for (const auto& p : f->params())
+      if (referencedIdentifiers(p.expression).count(name)) out.push_back(f->id() + "." + p.key);
+  return out;
+}
+
+std::string Document::renameParameter(const std::string& from, const std::string& to) {
+  if (auto err = params_.rename(from, to); !err.empty()) return err;
+  for (const auto& p : params_.parameters()) params_.setExpression(p.name, renameIdentifier(p.expression, from, to));
+  for (auto& f : features_)
+    for (auto& p : f->params()) p.expression = renameIdentifier(p.expression, from, to);
+  return {};
+}
+
+std::string Document::removeParameter(const std::string& name) {
+  if (!params_.find(name)) return "Parameter '" + name + "' does not exist";
+  const auto users = parameterUsers(name);
+  if (!users.empty()) {
+    std::string list;
+    for (size_t i = 0; i < users.size() && i < 5; ++i) list += (i ? ", " : "") + users[i];
+    if (users.size() > 5) list += ", ...";
+    return "'" + name + "' is still used by " + list;
+  }
+  params_.remove(name);
+  return {};
+}
+
 std::vector<const Feature*> Document::tipFeatures() const {
   std::set<std::string> consumed;
   for (const auto& f : features_) {

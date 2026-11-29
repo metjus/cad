@@ -169,7 +169,8 @@ void SketchMode::addPoint(const gp_Pnt2d& p, bool nearFirst, const std::string& 
     // points_ = {chain start, previous point}
     const gp_Pnt2d a = points_.back();
     if (p.Distance(a) < 1e-9) return;
-    const bool closes = chainLines_ >= 2 && (nearFirst || p.Distance(points_.front()) < 1e-9);
+    const bool closes = chainLines_ >= 2 && (nearFirst || p.Distance(points_.front()) < 1e-9 ||
+                                             (!ref.empty() && !refs_.empty() && ref == refs_.front()));
     const bool continues = chainLines_ > 0;
     const QString startRef = continues ? QString() : QString::fromStdString(refs_.front());
     emit lineDrawn(a, closes ? points_.front() : p, startRef, closes ? QString() : QString::fromStdString(ref), continues, closes);

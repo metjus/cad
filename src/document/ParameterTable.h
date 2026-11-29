@@ -19,6 +19,10 @@ public:
   std::string add(const std::string& name, const std::string& expression, const std::string& comment = {});
   bool setExpression(const std::string& name, const std::string& expression);
   bool remove(const std::string& name);
+  bool setComment(const std::string& name, const std::string& comment);
+  // Renames one parameter (expressions are not touched; see
+  // Document::renameParameter). Returns error text.
+  std::string rename(const std::string& from, const std::string& to);
   const std::vector<Parameter>& parameters() const { return params_; }
   const Parameter* find(const std::string& name) const;
 

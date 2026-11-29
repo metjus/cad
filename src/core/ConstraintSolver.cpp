@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 
 namespace hcad::core {
@@ -77,9 +78,103 @@ bool solveDense(Matrix A, std::vector<double> b, std::vector<double>& y) {
   return true;
 }
 
+SolverResult analyseDense(const std::vector<double>& x, const std::vector<SolverEquation>& eqs);
+SolverResult solveDense(std::vector<double>& x, const std::vector<SolverEquation>& eqs, const SolverOptions& opt);
+
+// Independent groups of variables and equations (e.g. separate shapes of a
+// sketch). Found from the Jacobian pattern at x and at a slightly moved x,
+// so that a derivative that happens to be zero at one point does not split
+// a group.
+struct Group {
+  std::vector<size_t> vars, eqs;
+};
+
+std::vector<Group> groups(const std::vector<double>& x, const std::vector<SolverEquation>& eqs) {
+  const size_t n = x.size(), m = eqs.size();
+  std::vector<size_t> parent(n);
+  for (size_t i = 0; i < n; ++i) parent[i] = i;
+  std::function<size_t(size_t)> find = [&](size_t a) { return parent[a] == a ? a : parent[a] = find(parent[a]); };
+  std::vector<std::vector<size_t>> uses(m);
+  std::vector<double> x2 = x;
+  for (size_t j = 0; j < n; ++j) x2[j] += 1e-3 * (1.0 + static_cast<double>(j % 7)) * std::max(1.0, std::abs(x[j]));
+  const std::vector<double>* pts[] = {&x, &x2};
+  for (const std::vector<double>* at : pts) {
+    const Matrix J = jacobian(*at, eqs);
+    for (size_t i = 0; i < m; ++i)
+      for (size_t j = 0; j < n; ++j)
+        if (J[i][j] != 0 && std::find(uses[i].begin(), uses[i].end(), j) == uses[i].end()) uses[i].push_back(j);
+  }
+  for (size_t i = 0; i < m; ++i)
+    for (size_t k = 1; k < uses[i].size(); ++k) parent[find(uses[i][k])] = find(uses[i][0]);
+  std::vector<int> groupOf(n, -1);
+  std::vector<Group> out;
+  for (size_t j = 0; j < n; ++j) {
+    const size_t r = find(j);
+    if (groupOf[r] < 0) {
+      groupOf[r] = static_cast<int>(out.size());
+      out.emplace_back();
+    }
+    out[static_cast<size_t>(groupOf[r])].vars.push_back(j);
+  }
+  Group constant; // equations that depend on no variable at all
+  for (size_t i = 0; i < m; ++i) {
+    if (uses[i].empty()) constant.eqs.push_back(i);
+    else out[static_cast<size_t>(groupOf[find(uses[i][0])])].eqs.push_back(i);
+  }
+  if (!constant.eqs.empty()) out.push_back(std::move(constant));
+  return out;
+}
+
+// Runs `fn` on each group with local variables and equations, then merges
+// the results in global numbering.
+template <class Fn>
+SolverResult perGroup(std::vector<double>& x, const std::vector<SolverEquation>& eqs, Fn fn) {
+  SolverResult total;
+  total.converged = true;
+  total.determined.assign(x.size(), false);
+  for (const Group& g : groups(x, eqs)) {
+    std::vector<double> full = x;
+    std::vector<double> xl;
+    for (size_t j : g.vars) xl.push_back(x[j]);
+    std::vector<SolverEquation> local;
+    for (size_t i : g.eqs) {
+      const auto& f = eqs[i].f;
+      local.push_back({[&full, &g, f](const std::vector<double>& v) {
+                         for (size_t k = 0; k < g.vars.size(); ++k) full[g.vars[k]] = v[k];
+                         return f(full);
+                       },
+                       eqs[i].owner});
+    }
+    SolverResult r = fn(xl, local);
+    for (size_t k = 0; k < g.vars.size(); ++k) {
+      x[g.vars[k]] = xl[k];
+      total.determined[g.vars[k]] = !r.determined.empty() && r.determined[k];
+    }
+    for (int i : r.redundant) total.redundant.push_back(static_cast<int>(g.eqs[static_cast<size_t>(i)]));
+    total.rank += r.rank;
+    total.converged = total.converged && r.converged;
+    total.residual = std::max(total.residual, r.residual);
+    total.iterations = std::max(total.iterations, r.iterations);
+  }
+  std::sort(total.redundant.begin(), total.redundant.end());
+  total.dof = static_cast<int>(x.size()) - total.rank;
+  return total;
+}
+
 } // namespace
 
-SolverResult analyseEquations(const std::vector<double>& x, const std::vector<SolverEquation>& eqs) {
+SolverResult analyseEquations(const std::vector<double>& x0, const std::vector<SolverEquation>& eqs) {
+  std::vector<double> x = x0;
+  return perGroup(x, eqs, [](std::vector<double>& xl, const std::vector<SolverEquation>& el) { return analyseDense(xl, el); });
+}
+
+SolverResult solveEquations(std::vector<double>& x, const std::vector<SolverEquation>& eqs, const SolverOptions& opt) {
+  return perGroup(x, eqs, [&opt](std::vector<double>& xl, const std::vector<SolverEquation>& el) { return solveDense(xl, el, opt); });
+}
+
+namespace {
+
+SolverResult analyseDense(const std::vector<double>& x, const std::vector<SolverEquation>& eqs) {
   SolverResult res;
   const size_t n = x.size(), m = eqs.size();
   res.determined.assign(n, false);
@@ -146,7 +241,7 @@ SolverResult analyseEquations(const std::vector<double>& x, const std::vector<So
   return res;
 }
 
-SolverResult solveEquations(std::vector<double>& x, const std::vector<SolverEquation>& eqs, const SolverOptions& opt) {
+SolverResult solveDense(std::vector<double>& x, const std::vector<SolverEquation>& eqs, const SolverOptions& opt) {
   const size_t m = eqs.size(), n = x.size();
   std::vector<double> r = evaluate(x, eqs);
   double cost = sumSq(r);
@@ -197,11 +292,13 @@ SolverResult solveEquations(std::vector<double>& x, const std::vector<SolverEqua
       if (!improved) break;
     }
   }
-  SolverResult res = analyseEquations(x, eqs);
+  SolverResult res = analyseDense(x, eqs);
   res.residual = maxAbs(r);
   res.converged = res.residual < std::max(opt.tolerance * 1e3, 1e-7);
   res.iterations = it;
   return res;
 }
+
+} // namespace
 
 } // namespace hcad::core

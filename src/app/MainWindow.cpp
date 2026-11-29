@@ -58,6 +58,9 @@
 
 namespace hcad::app {
 
+// Bumped when toolbars change, so an older saved layout is not restored.
+constexpr int kUiStateVersion = 5;
+
 namespace {
 QIcon statusDot(const QColor& c) {
   QPixmap pm(12, 12);
@@ -114,11 +117,11 @@ MainWindow::MainWindow(const Preferences& prefs) : prefs_(prefs) {
 
   QSettings s;
   restoreGeometry(s.value("ui/geometry").toByteArray());
-  restoreState(s.value("ui/state").toByteArray());
+  restoreState(s.value("ui/state").toByteArray(), kUiStateVersion);
   connect(qApp, &QApplication::aboutToQuit, this, [this] {
     QSettings st;
     st.setValue("ui/geometry", saveGeometry());
-    st.setValue("ui/state", saveState());
+    st.setValue("ui/state", saveState(kUiStateVersion));
   });
 
   if (UpdateService::velopackEnabled()) {
@@ -279,19 +282,34 @@ void MainWindow::buildUi() {
 
   auto* paramBox = new QGroupBox("Parameters");
   auto* pl = new QVBoxLayout(paramBox);
-  paramTable_ = new QTableWidget(0, 3);
-  paramTable_->setHorizontalHeaderLabels({"Name", "Expression", "Value"});
+  paramTable_ = new QTableWidget(0, 5);
+  paramTable_->setObjectName("parameterTable");
+  paramTable_->setHorizontalHeaderLabels({"Name", "Expression", "Value", "Comment", "Used by"});
   paramTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   paramTable_->verticalHeader()->hide();
   paramTable_->setMinimumHeight(170);
   pl->addWidget(paramTable_);
-  auto* hint = new QLabel("Edit an expression, e.g. <i>Width * 0.5</i> or <i>2 in</i>, then press Enter.");
+  {
+    auto* row = new QHBoxLayout;
+    auto* addBtn = new QPushButton(Icons::get("file-new"), "Add");
+    addBtn->setToolTip("Add a named parameter");
+    auto* delBtn = new QPushButton(Icons::get("edit-delete"), "Delete");
+    delBtn->setToolTip("Delete the selected parameter (only when nothing uses it)");
+    connect(addBtn, &QPushButton::clicked, this, [this] { addParameterRow(); });
+    connect(delBtn, &QPushButton::clicked, this, [this] { removeSelectedParameter(); });
+    row->addWidget(addBtn);
+    row->addWidget(delBtn);
+    row->addStretch();
+    pl->addLayout(row);
+  }
+  auto* hint = new QLabel("Edit a name (expressions that use it follow), an expression, e.g. <i>Width * 0.5</i> or <i>2 in</i>, "
+                          "or a comment, then press Enter.");
   hint->setObjectName("hint");
   hint->setWordWrap(true);
   pl->addWidget(hint);
   pv->addWidget(paramBox);
   pv->addStretch();
-  connect(paramTable_, &QTableWidget::cellChanged, this, &MainWindow::onParameterEdited);
+  connect(paramTable_, &QTableWidget::cellChanged, this, &MainWindow::onParameterCellChanged);
 
   auto* scroll = new QScrollArea;
   scroll->setWidget(props);
@@ -527,6 +545,14 @@ void MainWindow::registerCommands() {
   fin.enabled = [this] { return inSketch(); };
   c.add(std::move(fin));
   registerSketchCommands();
+  registerModelCommands();
+  CommandDef pm{"edit.parameters", "Parameters…", "Show the parameter list: add, rename (expressions follow), comment and delete named values",
+                "Edit", QKeySequence("Ctrl+Shift+P"), "view-parameters", false, [this] {
+                  propsDock_->show();
+                  propsDock_->raise();
+                  paramTable_->setFocus();
+                }};
+  c.add(std::move(pm));
 
   // ---- Selection modes
   const struct { SelectionMode m; const char* id; const char* text; const char* key; const char* icon; const char* desc; } modes[] = {
@@ -642,8 +668,11 @@ void MainWindow::buildMenus() {
   addAll(file, {"file.save", "file.saveAs", "", "file.openExample", "", "file.importMesh", "file.insertImage", "file.exportStl", "file.exportStep", "", "file.preferences", "", "file.quit"});
   rebuildRecentMenu();
   addAll(menuBar()->addMenu("&Edit"), {"edit.undo", "edit.redo", "", "edit.deleteStep", "edit.suppress", "", "edit.rollToEnd",
-                                       "edit.deleteAfterMarker"});
-  addAll(menuBar()->addMenu("&Create"), {"create.sketch", "create.extrude", "create.revolve", "", "create.fillet", "create.chamfer"});
+                                       "edit.deleteAfterMarker", "", "edit.parameters"});
+  addAll(menuBar()->addMenu("&Create"), {"create.sketch", "create.extrude", "create.revolve", "create.sweep", "create.loft", "",
+                                         "create.fillet", "create.chamfer", "create.shell", "create.draft", "", "create.combine",
+                                         "create.patternLinear", "create.patternCircular", "create.mirror"});
+  addAll(menuBar()->addMenu("C&onstruct"), {"construct.plane", "construct.axis"});
   addAll(menuBar()->addMenu("S&ketch"), {"sketch.select", "sketch.line", "sketch.arc", "sketch.rectangle", "sketch.circle", "sketch.polygon", "",
                                               "sketch.dimension", "sketch.coincident", "sketch.horizontal", "sketch.vertical",
                                               "sketch.parallel", "sketch.perpendicular", "sketch.equal", "sketch.tangent",
@@ -693,8 +722,9 @@ void MainWindow::buildToolbars() {
   model->setMovable(false);
   model->setIconSize(QSize(24, 24));
   addToolBar(Qt::TopToolBarArea, model);
-  for (const char* id : {"file.open", "file.save", "", "edit.undo", "edit.redo", "", "create.sketch", "create.extrude", "create.revolve", "create.fillet",
-                         "create.chamfer"}) {
+  for (const char* id : {"file.open", "file.save", "", "edit.undo", "edit.redo", "", "create.sketch", "create.extrude", "create.revolve", "create.sweep",
+                         "create.loft", "", "create.fillet", "create.chamfer", "create.shell", "create.draft", "", "create.combine",
+                         "create.patternLinear", "create.patternCircular", "create.mirror", "", "construct.plane", "construct.axis"}) {
     if (!*id) model->addSeparator();
     else model->addAction(c.action(id));
   }
@@ -703,6 +733,7 @@ void MainWindow::buildToolbars() {
   sketchBar_->setMovable(false);
   sketchBar_->setIconSize(QSize(24, 24));
   sketchBar_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  addToolBarBreak(Qt::TopToolBarArea);
   addToolBar(Qt::TopToolBarArea, sketchBar_);
   for (const char* id : {"sketch.select", "sketch.line", "sketch.arc", "sketch.rectangle", "sketch.circle", "sketch.polygon"})
     sketchBar_->addAction(c.action(id));
@@ -819,7 +850,7 @@ int MainWindow::recomputeAndRefresh() {
     restored = scene_->restoreSelection(doc_, selection_);
   }
   recomputeLabel_->setText(rep.failed == 0
-    ? QString("Recomputed %1 feature(s) in %2 ms").arg(rep.computed).arg(rep.totalMs, 0, 'f', 1)
+    ? QString("Recomputed %1 step(s), %2 unchanged, in %3 ms").arg(rep.computed).arg(rep.reused).arg(rep.totalMs, 0, 'f', 1)
     : QString("<span style='color:#ff7a6a'>%1 feature(s) failed</span>").arg(rep.failed));
   refreshParameterTable();
   refreshHistory();
@@ -849,7 +880,6 @@ void MainWindow::refreshParameterTable() {
   for (int i = 0; i < static_cast<int>(params.size()); ++i) {
     const auto& p = params[static_cast<size_t>(i)];
     auto* name = new QTableWidgetItem(QString::fromStdString(p.name));
-    name->setFlags(name->flags() & ~Qt::ItemIsEditable);
     name->setToolTip(QString::fromStdString(p.comment));
     auto* expr = new QTableWidgetItem(QString::fromStdString(p.expression));
     auto v = doc_.parameters().value(p.name);
@@ -859,18 +889,89 @@ void MainWindow::refreshParameterTable() {
     paramTable_->setItem(i, 0, name);
     paramTable_->setItem(i, 1, expr);
     paramTable_->setItem(i, 2, val);
+    paramTable_->setItem(i, 3, new QTableWidgetItem(QString::fromStdString(p.comment)));
+    QStringList users;
+    for (const auto& u : doc_.parameterUsers(p.name)) users << QString::fromStdString(u);
+    auto* used = new QTableWidgetItem(users.isEmpty() ? QString("-") : users.join(", "));
+    used->setFlags(used->flags() & ~Qt::ItemIsEditable);
+    used->setToolTip(users.join("\n"));
+    paramTable_->setItem(i, 4, used);
   }
   updating_ = false;
 }
 
-void MainWindow::onParameterEdited(int row, int column) {
-  if (updating_ || column != 1) return;
+void MainWindow::onParameterEdited(int row, int column) { onParameterCellChanged(row, column); }
+
+void MainWindow::onParameterCellChanged(int row, int column) {
+  if (updating_ || row < 0 || row >= static_cast<int>(doc_.parameters().parameters().size())) return;
   const auto p = doc_.parameters().parameters()[static_cast<size_t>(row)];
-  const std::string e = paramTable_->item(row, 1)->text().trimmed().toStdString();
-  if (e == p.expression) return;
-  beginChange(QString("Edit parameter %1").arg(QString::fromStdString(p.name)));
-  doc_.parameters().setExpression(p.name, e);
+  const std::string text = paramTable_->item(row, column)->text().trimmed().toStdString();
+  if (column == 0 && text != p.name) {
+    const std::string err = renameParameter(p.name, text);
+    if (!err.empty()) {
+      statusBar()->showMessage(QString::fromStdString(err), 8000);
+      QMetaObject::invokeMethod(this, [this] { refreshParameterTable(); }, Qt::QueuedConnection);
+    }
+  } else if (column == 1 && text != p.expression) {
+    beginChange(QString("Edit parameter %1").arg(QString::fromStdString(p.name)));
+    doc_.parameters().setExpression(p.name, text);
+    recomputeAndRefresh();
+  } else if (column == 3 && text != p.comment) {
+    beginChange(QString("Comment on %1").arg(QString::fromStdString(p.name)));
+    doc_.parameters().setComment(p.name, text);
+    updateTitle();
+    QMetaObject::invokeMethod(this, [this] { refreshParameterTable(); }, Qt::QueuedConnection);
+  }
+}
+
+std::string MainWindow::addParameter(const std::string& name, const std::string& expression, const std::string& comment) {
+  doc::ParameterTable probe = doc_.parameters();
+  if (auto err = probe.add(name, expression, comment); !err.empty()) return err;
+  beginChange(QString("Add parameter %1").arg(QString::fromStdString(name)));
+  doc_.parameters().add(name, expression, comment);
   recomputeAndRefresh();
+  return {};
+}
+
+std::string MainWindow::renameParameter(const std::string& from, const std::string& to) {
+  doc::Document probe;
+  probe.parameters() = doc_.parameters();
+  if (auto err = probe.parameters().rename(from, to); !err.empty()) return err;
+  beginChange(QString("Rename parameter %1 to %2").arg(QString::fromStdString(from), QString::fromStdString(to)));
+  doc_.renameParameter(from, to);
+  recomputeAndRefresh();
+  return {};
+}
+
+std::string MainWindow::removeParameter(const std::string& name) {
+  const auto users = doc_.parameterUsers(name);
+  if (!doc_.parameters().find(name)) return "Parameter '" + name + "' does not exist";
+  if (!users.empty()) return doc_.removeParameter(name); // explains who uses it, changes nothing
+  beginChange(QString("Delete parameter %1").arg(QString::fromStdString(name)));
+  doc_.removeParameter(name);
+  recomputeAndRefresh();
+  return {};
+}
+
+void MainWindow::addParameterRow() {
+  int n = 1;
+  while (doc_.parameters().find("Param" + std::to_string(n))) ++n;
+  const std::string name = "Param" + std::to_string(n);
+  if (addParameter(name, "10 mm").empty()) {
+    const int row = static_cast<int>(doc_.parameters().parameters().size()) - 1;
+    paramTable_->setCurrentCell(row, 0);
+    paramTable_->editItem(paramTable_->item(row, 0));
+  }
+}
+
+void MainWindow::removeSelectedParameter() {
+  const int row = paramTable_->currentRow();
+  if (row < 0 || row >= static_cast<int>(doc_.parameters().parameters().size())) {
+    statusBar()->showMessage("Select a parameter in the list first", 6000);
+    return;
+  }
+  const std::string err = removeParameter(doc_.parameters().parameters()[static_cast<size_t>(row)].name);
+  if (!err.empty()) explain("Delete Parameter", QString::fromStdString(err));
 }
 
 void MainWindow::refreshHistory() {

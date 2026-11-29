@@ -14,6 +14,7 @@
 
 #include <QApplication>
 #include <QImage>
+#include <QLabel>
 #include <QSlider>
 #include <QDoubleSpinBox>
 #include <QComboBox>
@@ -631,6 +632,70 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       r.settle();
       r.shot("23_reference_picture");
       w->finishSketch();
+
+      // ---- 0.5: lines with constraints drawn with real clicks, dimension, DOF
+      w->newEmptyProject(false);
+      r.settle();
+      const std::string lsk = w->startSketch(kernel::SketchPlane::XY);
+      w->commands().trigger("view.top");
+      w->setSnapStep(5);
+      w->viewport()->finishAnimation();
+      r.settle();
+      w->commands().trigger("sketch.line");
+      for (auto [x, y] : std::vector<std::pair<double, double>>{{0, 0}, {50, 0}, {50, 30}, {0, 30}, {0, 0}}) click(x, y);
+      w->viewport()->fitAll();
+      r.settle();
+      auto* ls = dynamic_cast<doc::SketchFeature*>(w->document().feature(lsk));
+      r.check(ls && ls->entities().size() == 4 && !ls->result.body.isNull(),
+              QString("four clicked lines close a profile (%1 lines)").arg(ls ? ls->entities().size() : 0));
+      r.check(ls && ls->solveInfo().state == doc::SketchSolveInfo::State::Under && ls->solveInfo().dof == 2,
+              QString("joined ends, start on the origin, horizontal/vertical: 2 degrees of freedom left (%1)").arg(ls ? ls->solveInfo().dof : -1));
+      key(Qt::Key_Escape);
+      w->sketchEditor()->select("L1");
+      w->commands().trigger("sketch.dimension");
+      w->sketchEditor()->select("L2");
+      w->commands().trigger("sketch.dimension");
+      ls = dynamic_cast<doc::SketchFeature*>(w->document().feature(lsk));
+      r.check(ls && ls->solveInfo().state == doc::SketchSolveInfo::State::Full, "width and height dimensions fully constrain it");
+      if (auto* lbl = w->findChild<QLabel*>("sketchDof"))
+        r.check(lbl->text().contains("Fully constrained"), "the sketch bar shows: " + lbl->text());
+      r.check(w->sketchEditor()->editDimension("D1", "60").isEmpty(), "typing 60 into the first dimension");
+      ls = dynamic_cast<doc::SketchFeature*>(w->document().feature(lsk));
+      r.check(ls && std::abs(ls->value("L2.X1") - 60) < 1e-6, "the right side follows the new width");
+      w->commands().trigger("sketch.line");
+      click(70, 0);
+      click(70, 30);
+      key(Qt::Key_Escape);
+      w->sketchEditor()->select("L5");
+      w->commands().trigger("sketch.construction");
+      w->commands().trigger("sketch.select");
+      w->sketchEditor()->select({});
+      w->viewport()->fitAll();
+      w->viewport()->finishAnimation();
+      r.settle();
+      r.shot("24_constraints");
+      w->finishSketch();
+
+      // ---- 0.5: shell, construction plane, pattern, mirror
+      const std::string plate = w->addExtrude(lsk, "20 mm", doc::ExtrudeOperation::NewBody, {}, &err);
+      w->commands().trigger("view.iso");
+      w->setSelectionMode(SelectionMode::Face);
+      r.pickRef(plate, "Extrude1.End.L1");
+      const size_t before = w->document().features().size();
+      w->commands().trigger("create.shell");
+      r.check(w->document().features().size() == before + 1 && w->document().features().back()->error.empty(),
+              "Shell from the menu opens the picked top face");
+      w->setSelectionMode(SelectionMode::Object);
+      w->commands().trigger("construct.plane");
+      w->commands().trigger("create.patternLinear");
+      const auto* pf = w->document().features().back().get();
+      r.check(pf->type() == "Linear Pattern" && pf->error.empty(), "Linear Pattern repeats the body: " + QString::fromStdString(pf->error));
+      w->commands().trigger("create.mirror");
+      const auto* mf = w->document().features().back().get();
+      r.check(mf->type() == "Mirror" && mf->error.empty(), "Mirror about YZ: " + QString::fromStdString(mf->error));
+      w->viewport()->fitAll();
+      r.settle();
+      r.shot("25_shell_pattern_mirror");
     }
     std::printf("SMOKE TEST %s (%d failure(s))\n", r.failures ? "FAILED" : "PASSED", r.failures);
     QApplication::exit(r.failures ? 1 : 0);

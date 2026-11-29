@@ -153,6 +153,24 @@ public:
   // Returns the constraint name, or empty with `error` set.
   std::string applySketchConstraint(doc::SketchConstraint::Type type, std::string* error = nullptr);
   bool toggleConstruction();
+  // Phase 4 / 5 steps (dialog-free, return the new step id or empty with `error`).
+  std::string addShell(const std::vector<SelectionRef>& faces, const std::string& thickness, std::string* error = nullptr);
+  // The last selected face is the fixed (neutral) face.
+  std::string addDraft(const std::vector<SelectionRef>& faces, const std::string& angle, std::string* error = nullptr);
+  std::string addSweep(const std::string& profile, const std::string& path, doc::ExtrudeOperation op, const std::string& target,
+                       std::string* error = nullptr);
+  std::string addLoft(const std::vector<std::string>& sections, bool ruled, doc::ExtrudeOperation op, const std::string& target,
+                      std::string* error = nullptr);
+  std::string addCombine(const std::string& target, const std::string& tool, doc::ExtrudeOperation op, bool keepTool,
+                         std::string* error = nullptr);
+  std::string addConstruction(std::unique_ptr<doc::Feature> f, std::string* error = nullptr);
+  std::string addPattern(std::unique_ptr<doc::PatternFeature> f, std::string* error = nullptr);
+  std::string addMirror(std::unique_ptr<doc::MirrorFeature> f, std::string* error = nullptr);
+  std::string startSketchOnPlane(const std::string& planeId, std::string* error = nullptr);
+  // Parameter manager actions (undoable). Return error text.
+  std::string addParameter(const std::string& name, const std::string& expression, const std::string& comment = {});
+  std::string renameParameter(const std::string& from, const std::string& to);
+  std::string removeParameter(const std::string& name);
   // Drag arrow for a feature's main length (extrude distance, fillet radius,
   // chamfer distance). Returns false if the feature has none.
   bool attachHandle(const std::string& featureId);
@@ -267,6 +285,27 @@ private:
   SketchEditor* sketchEdit_ = nullptr;
   void buildInspectDocks();
   void setupSketchDrawing();
+  void registerModelCommands();
+  void explain(const QString& title, const QString& msg);
+  QStringList solidBodies() const;
+  QStringList sketchesWithProfiles() const;
+  QStringList sketchesWithPaths() const;
+  QStringList constructionFeatures(bool planes) const;
+  QStringList repeatableSteps() const;
+  std::string addStep(std::unique_ptr<doc::Feature> f, const QString& label, const std::string& redirectFrom, std::string* error);
+  std::string selectedFaces(const std::vector<SelectionRef>& sel, std::string& body, std::vector<std::string>& faces) const;
+  void shellDialog();
+  void draftDialog();
+  void sweepDialog();
+  void loftDialog();
+  void combineDialog();
+  void constructionPlaneDialog();
+  void constructionAxisDialog();
+  void patternDialog(bool circular);
+  void mirrorDialog();
+  void onParameterCellChanged(int row, int column);
+  void addParameterRow();
+  void removeSelectedParameter();
   void registerSketchCommands();
   void buildSketchConstraintBar(QToolBar* bar);
   void refreshSketchStatus();

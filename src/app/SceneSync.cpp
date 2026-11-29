@@ -5,11 +5,14 @@
 #include "document/Features.h"
 
 #include <AIS_PointCloud.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <gp_Lin.hxx>
 #include <Graphic3d_AspectFillArea3d.hxx>
 #include <Graphic3d_Texture2Dmanual.hxx>
 #include <Image_PixMap.hxx>
 #include <Standard_Failure.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Pln.hxx>
 #include <QImage>
@@ -64,6 +67,38 @@ void SceneSync::rebuild(const doc::Document& doc) {
         showCurves(sk->openCurves(), Aspect_TOL_SOLID, rgb(120, 180, 255));
         showCurves(sk->constructionCurves(), Aspect_TOL_DASH, rgb(150, 160, 175));
       } catch (const Standard_Failure&) {
+      }
+    }
+    if ((f->result.plane || f->result.axis) && !f->suppressed) {
+      // Construction geometry: a see-through square / a dashed line. Picked
+      // as a whole (sketch on a plane, mirror about it, pattern about an axis).
+      TopoDS_Shape s;
+      try {
+        if (f->result.plane) {
+          const gp_Pln pln(*f->result.plane);
+          s = BRepBuilderAPI_MakeFace(pln, -40, 40, -40, 40).Face();
+        } else {
+          const gp_Ax1& a = *f->result.axis;
+          s = BRepBuilderAPI_MakeEdge(gp_Lin(a), -60, 60).Edge();
+        }
+      } catch (const Standard_Failure&) {
+      }
+      if (!s.IsNull()) {
+        Handle(AIS_Shape) ais = new AIS_Shape(s);
+        const Quantity_Color c = rgb(235, 170, 80);
+        ais->SetColor(c);
+        if (f->result.plane) {
+          ais->SetTransparency(0.82);
+          ais->Attributes()->SetFaceBoundaryDraw(true);
+          ais->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(c, Aspect_TOL_DASH, 1.5));
+        } else {
+          ais->Attributes()->SetWireAspect(new Prs3d_LineAspect(c, Aspect_TOL_DOTDASH, 2.0));
+          ais->Attributes()->SetLineAspect(new Prs3d_LineAspect(c, Aspect_TOL_DOTDASH, 2.0));
+        }
+        ctx->Display(ais, f->result.plane ? AIS_Shaded : AIS_WireFrame, 0, false);
+        owners_[ais.get()] = f->id();
+        bodies_[f->id()] = ais;
+        view_->activateSelectionMode(ais);
       }
     }
     if (f->result.body.isNull()) continue;
@@ -205,7 +240,7 @@ std::vector<SelectionRef> SceneSync::currentSelection(const doc::Document& doc) 
     SelectionRef ref{*fid, {}};
     if (view_->selectionMode() != SelectionMode::Object && ctx->HasSelectedShape()) {
       const doc::Feature* f = doc.feature(*fid);
-      if (f) {
+      if (f && !f->result.body.isNull()) { // construction planes / axes are picked whole
         auto name = f->result.body.nameOf(ctx->SelectedShape());
         ref.reference = name ? *name : std::string("<unnamed ") + TopAbs::ShapeTypeToString(ctx->SelectedShape().ShapeType()) + ">";
       }

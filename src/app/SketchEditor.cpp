@@ -1027,7 +1027,9 @@ void SketchEditor::rebuildGraphics() {
   if (!view_->isReady()) return;
   eraseGraphics();
   const auto* s = sketch();
-  if (enabled_ && s) {
+  // Joints, defined geometry and constraint labels show while drawing too;
+  // hover, selection and grips only in Select.
+  if (s && mode_->active()) {
     const gp_Pln pln(mode_->frame());
     BRep_Builder bb;
     // Fully defined geometry is drawn in white (only when the sketch uses
@@ -1068,14 +1070,14 @@ void SketchEditor::rebuildGraphics() {
       }
       if (n) showShape(comp, sketchBlue(), 1.0, true);
     }
-    if (!hover_.empty() && std::find(selection_.begin(), selection_.end(), hover_) == selection_.end() && !s->constraint(hover_))
+    if (enabled_ && !hover_.empty() && std::find(selection_.begin(), selection_.end(), hover_) == selection_.end() && !s->constraint(hover_))
       showShape(outlineOf(hover_), hoverBlue(), 3.0, true);
     for (const auto& r : selection_) {
       if (s->constraint(r)) continue;
       showShape(outlineOf(r), amber(), 3.0, true);
     }
     const std::string sel = selected();
-    if (entity(sel)) {
+    if (enabled_ && entity(sel)) {
       TopoDS_Compound comp;
       bb.MakeCompound(comp);
       for (const auto& g : grips(sel)) bb.Add(comp, BRepBuilderAPI_MakeVertex(ElSLib::Value(g.X(), g.Y(), pln)).Vertex());

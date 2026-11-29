@@ -46,9 +46,9 @@ $exe = Join-Path $installRoot 'current\HybridCAD.exe'
 Check (Test-Path $exe) "installed to $exe"
 # Installer hooks: Setup runs the app with --veloapp-install. The app must
 # handle the hook and exit at once (regression: it showed an "Unknown option" dialog).
-$rc = Run-Timed $exe @('--veloapp-install', '0.2.7-alpha') 20
+$rc = Run-Timed $exe @('--veloapp-install', '0.3.0-alpha') 20
 Check ($rc -eq 0) "app handles the --veloapp-install hook and exits (exit $rc)"
-$rc = Run-Timed $exe @('--veloapp-updated', '0.2.7-alpha') 20
+$rc = Run-Timed $exe @('--veloapp-updated', '0.3.0-alpha') 20
 Check ($rc -eq 0) "app handles the --veloapp-updated hook and exits (exit $rc)"
 Get-ChildItem $installRoot | Format-Table Name, Length
 if (Test-Path "$installRoot\current\sq.version") { Get-Content "$installRoot\current\sq.version" }

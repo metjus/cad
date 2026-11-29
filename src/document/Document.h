@@ -57,6 +57,13 @@ class Document {
 public:
   ParameterTable& parameters() { return params_; }
   const ParameterTable& parameters() const { return params_; }
+  // Where a named parameter is used: "<feature>.<param key>" for feature
+  // inputs and "<parameter>" for other parameters.
+  std::vector<std::string> parameterUsers(const std::string& name) const;
+  // Renames a parameter and every expression that uses it. Returns error text.
+  std::string renameParameter(const std::string& from, const std::string& to);
+  // Deletes a parameter that nothing uses. Returns error text.
+  std::string removeParameter(const std::string& name);
 
   // Takes ownership; returns a raw pointer for convenience.
   template <class T> T* addFeature(std::unique_ptr<T> f) {

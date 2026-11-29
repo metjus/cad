@@ -3,6 +3,7 @@
 #include "document/Document.h"
 #include "document/Features.h"
 #include "document/Serialization.h"
+#include "core/Expression.h"
 #include "kernel/ShapeInfo.h"
 
 #include <BRepAdaptor_Surface.hxx>
@@ -378,4 +379,29 @@ TEST(PartialRecompute, OnlyChangedStepsAndTheirDependentsRun) {
   rep = d.recompute();
   EXPECT_EQ(rep.reused, 0);
   EXPECT_NEAR(volume(d.feature("Shell1")->result.body), partial, 1e-9);
+}
+
+TEST(ParameterManager, RenameUpdatesExpressionsAndDeleteNeedsNoUsers) {
+  doc::Document d;
+  ASSERT_EQ(d.parameters().add("Width", "40 mm", "outer width"), "");
+  ASSERT_EQ(d.parameters().add("Half", "Width / 2"), "");
+  ASSERT_EQ(d.parameters().add("Spare", "3 mm"), "");
+  d.addFeature(std::make_unique<doc::BoxFeature>("Box1", "Width", "Half + Width2", "10 mm"));
+  EXPECT_EQ(renameIdentifier("Width*2 + Width2 - 10 mm + B.Width", "Width", "W"), "W*2 + Width2 - 10 mm + B.Width");
+  auto users = d.parameterUsers("Width");
+  EXPECT_EQ(users, (std::vector<std::string>{"Half", "Box1.Width"}));
+  EXPECT_NE(d.removeParameter("Width"), "");
+  EXPECT_EQ(d.removeParameter("Spare"), "");
+  EXPECT_EQ(d.parameters().find("Spare"), nullptr);
+  EXPECT_NE(d.renameParameter("Width", "Half"), ""); // taken
+  EXPECT_NE(d.renameParameter("Width", "2x"), "");   // not a name
+  ASSERT_EQ(d.renameParameter("Width", "OuterWidth"), "");
+  EXPECT_EQ(d.parameters().find("Half")->expression, "OuterWidth / 2");
+  EXPECT_EQ(d.feature("Box1")->param("Width")->expression, "OuterWidth");
+  EXPECT_EQ(d.feature("Box1")->param("Depth")->expression, "Half + Width2");
+  EXPECT_EQ(d.parameters().find("OuterWidth")->comment, "outer width");
+  ASSERT_TRUE(d.parameters().setComment("OuterWidth", "changed"));
+  d.feature("Box1")->param("Depth")->expression = "Half";
+  d.recompute();
+  EXPECT_NEAR(d.feature("Box1")->value("Depth"), 20, 1e-9);
 }
