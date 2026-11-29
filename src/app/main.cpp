@@ -68,6 +68,7 @@ int main(int argc, char** argv) {
   w.show();
   if (cli.isSet(smoke)) {
     app.setProperty("hcad.noPrompts", true);
+    app.setProperty("hcad.smokeTest", true); // in-place value fields still open
     w.openExampleProject();
     hcad::app::runSmokeTest(&w, cli.value(smoke), cli.value(mesh));
   } else {

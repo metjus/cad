@@ -74,13 +74,29 @@ json featureToJson(const Feature& f) {
   } else if (const auto* s = dynamic_cast<const SketchFeature*>(&f)) {
     j["plane"] = kernel::toString(s->plane);
     if (s->onFace()) j["face"] = json{{"feature", s->faceFeature}, {"ref", s->faceRef}};
+    if (s->onPlaneFeature()) j["planeFeature"] = s->planeFeature;
     json ents = json::array();
     for (const auto& en : s->entities()) {
       json je{{"kind", toString(en.kind)}, {"name", en.name}};
       if (en.kind == SketchEntity::Kind::Polygon) je["corners"] = en.corners;
+      if (en.construction) je["construction"] = true;
       ents.push_back(je);
     }
     j["entities"] = ents;
+    if (!s->constraints().empty()) {
+      json cons = json::array();
+      for (const auto& c : s->constraints()) {
+        json jc{{"name", c.name}, {"type", toString(c.type)}, {"refs", c.refs}};
+        if (c.sign < 0) jc["sign"] = -1;
+        if (c.type == SketchConstraint::Type::Fix) {
+          jc["u"] = c.fixU;
+          jc["v"] = c.fixV;
+        }
+        cons.push_back(jc);
+      }
+      j["constraints"] = cons;
+    }
+    if (!s->locked.empty()) j["locked"] = std::vector<std::string>(s->locked.begin(), s->locked.end());
   } else if (const auto* x = dynamic_cast<const ExtrudeFeature*>(&f)) {
     j["operation"] = toString(x->operation);
     if (!x->targetId.empty()) j["target"] = x->targetId;
@@ -88,6 +104,7 @@ json featureToJson(const Feature& f) {
     if (x->extent() != ExtrudeExtent::OneSide) j["extent"] = toString(x->extent());
   } else if (const auto* rv = dynamic_cast<const RevolveFeature*>(&f)) {
     j["axis"] = toString(rv->axis);
+    if (!rv->axisRef.empty()) j["axisRef"] = rv->axisRef;
     j["operation"] = toString(rv->operation);
     if (!rv->targetId.empty()) j["target"] = rv->targetId;
   }
@@ -124,11 +141,27 @@ std::unique_ptr<Feature> featureFromJson(const json& j, std::string& err) {
       if (kind == "Rectangle") e.kind = SketchEntity::Kind::Rectangle;
       else if (kind == "Circle") e.kind = SketchEntity::Kind::Circle;
       else if (kind == "Polygon") e.kind = SketchEntity::Kind::Polygon;
+      else if (kind == "Line") e.kind = SketchEntity::Kind::Line;
+      else if (kind == "Arc") e.kind = SketchEntity::Kind::Arc;
       else { err = id + ": unknown sketch entity '" + kind + "'"; return nullptr; }
       e.name = je.value("name", "");
       e.corners = je.value("corners", 0);
+      e.construction = je.value("construction", false);
       s->addEntityRaw(e);
     }
+    s->planeFeature = j.value("planeFeature", "");
+    for (const auto& jc : j.value("constraints", json::array())) {
+      SketchConstraint c;
+      c.name = jc.value("name", "");
+      if (!sketchConstraintTypeFromString(jc.value("type", ""), c.type)) { err = id + ": unknown sketch constraint '" + jc.value("type", "") + "'"; return nullptr; }
+      c.refs = jc.value("refs", std::vector<std::string>{});
+      c.sign = jc.value("sign", 1.0) < 0 ? -1 : 1;
+      c.fixU = jc.value("u", 0.0);
+      c.fixV = jc.value("v", 0.0);
+      if (c.name.empty()) { err = id + ": a sketch constraint has no name"; return nullptr; }
+      s->addConstraintRaw(c);
+    }
+    for (const auto& k : j.value("locked", std::vector<std::string>{})) s->locked.insert(k);
     f = std::move(s);
   } else if (type == "Extrude") {
     ExtrudeOperation op = ExtrudeOperation::NewBody;
@@ -144,7 +177,9 @@ std::unique_ptr<Feature> featureFromJson(const json& j, std::string& err) {
     if (!extrudeOperationFromString(j.value("operation", "New Body"), op)) { err = id + ": unknown revolve operation"; return nullptr; }
     RevolveAxis ax;
     if (!revolveAxisFromString(j.value("axis", ""), ax)) { err = id + ": unknown revolve axis"; return nullptr; }
-    f = std::make_unique<RevolveFeature>(id, input, ax, "360", op, j.value("target", ""));
+    auto rv = std::make_unique<RevolveFeature>(id, input, ax, "360", op, j.value("target", ""));
+    rv->axisRef = j.value("axisRef", "");
+    f = std::move(rv);
   } else {
     err = "Unknown feature type '" + type + "' (" + id + "). The file was probably made by a newer HybridCAD.";
     return nullptr;

@@ -1,6 +1,28 @@
 #include "document/Feature.h"
 
+#include <cmath>
+#include <cstdio>
+#include <regex>
+
 namespace hcad::doc {
+
+bool isPlainValue(const std::string& e) {
+  static const std::regex re(R"(^\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*(mm|deg)?\s*$)");
+  return std::regex_match(e, re);
+}
+
+std::string plainValue(double v, ParamKind kind) {
+  if (std::abs(v) < 5e-10) v = 0;
+  char b[64];
+  std::snprintf(b, sizeof b, "%.9f", v);
+  std::string s = b;
+  while (!s.empty() && s.back() == '0') s.pop_back();
+  if (!s.empty() && s.back() == '.') s.pop_back();
+  if (s == "-0") s = "0";
+  if (kind == ParamKind::Length) return s + " mm";
+  if (kind == ParamKind::Angle) return s + " deg";
+  return s;
+}
 
 const char* toString(FeatureStatus s) {
   switch (s) {

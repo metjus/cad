@@ -11,7 +11,8 @@ namespace hcad::doc {
 // expressions, so a loaded project recomputes exactly like the saved one.
 // Imported meshes are embedded (base64) so a project never depends on the
 // original STL/OBJ still being on disk.
-constexpr int kProjectFormatVersion = 3; // 2: sketches on faces, face extrude; 3: revolve, extrude extent, reference images
+constexpr int kProjectFormatVersion = 4; // 2: sketches on faces, face extrude; 3: revolve, extrude extent, reference images;
+                                         // 4: sketch lines, arcs, constraints; shell, draft, sweep, loft, patterns, mirror, planes, axes
 
 // Returns the project as JSON text. Without meshes the text is a compact
 // fingerprint of the editable state (used for undo and "unsaved changes").

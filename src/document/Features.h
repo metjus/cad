@@ -3,6 +3,10 @@
 #include "kernel/Sketch.h"
 
 #include <memory>
+#include <set>
+
+#include <TopoDS_Wire.hxx>
+#include <gp_Pnt2d.hxx>
 
 namespace hcad::doc {
 
@@ -43,16 +47,83 @@ public:
   int u, v;
 };
 
-// One closed profile of a sketch. Its dimensions are ordinary feature
-// parameters ("R1.W", "C2.D", ...) so they accept expressions and named
+// One element of a sketch. Its dimensions are ordinary feature parameters
+// ("R1.W", "C2.D", "L3.X1", ...) so they accept expressions and named
 // parameters and show up in the property editor.
+//
+//   Rectangle  X, Y (corner), W, H           points P1..P4, M (centre); sides S1..S4
+//   Circle     X, Y (centre), D              point C
+//   Polygon    X1, Y1 ... Xn, Yn             points P1..Pn; sides S1..Sn
+//   Line       X1, Y1, X2, Y2                points P1, P2
+//   Arc        X, Y (centre), R, A1, A2      points C, P1 (at A1), P2 (at A2);
+//              counter-clockwise from A1 to A2, angles in degrees
+//
+// Lines and arcs whose ends meet form closed profiles (loops). Construction
+// elements never become profiles; they help to place other geometry and can
+// serve as an axis (revolve, mirror).
 struct SketchEntity {
-  enum class Kind { Rectangle, Circle, Polygon };
+  enum class Kind { Rectangle, Circle, Polygon, Line, Arc };
   Kind kind = Kind::Rectangle;
-  std::string name; // R1, C1, P1 ...
+  std::string name; // R1, C1, P1, L1, A1 ...
   int corners = 0;  // Polygon only
+  bool construction = false;
 };
 const char* toString(SketchEntity::Kind k);
+
+// A geometric rule or a driving dimension between sketch elements.
+// References: points ("L1.P2", "R1.P3", "C1.C", "O" = sketch origin) and
+// curves ("L1", "A2", "C1", "R1.S2" = rectangle side, "P1.S3" = polygon side).
+// A dimension keeps its value as the feature parameter named like the
+// constraint ("D1"), so it can be an expression of named parameters.
+struct SketchConstraint {
+  enum class Type {
+    Coincident,     // point, point
+    Horizontal,     // line | point, point
+    Vertical,       // line | point, point
+    Parallel,       // line, line
+    Perpendicular,  // line, line
+    Equal,          // line, line (length) | circle/arc, circle/arc (radius)
+    Tangent,        // line, circle/arc | circle/arc, circle/arc
+    PointOnCurve,   // point, curve
+    Midpoint,       // point, line
+    Concentric,     // circle/arc, circle/arc
+    Fix,            // point (stays at fixU, fixV)
+    // Dimensions:
+    Distance,       // point, point | line (length) | point, line | line, line (parallel)
+    HDistance,      // point, point | line
+    VDistance,      // point, point | line
+    Radius,         // circle/arc
+    Diameter,       // circle/arc
+    Angle,          // line, line (degrees)
+  };
+  std::string name; // K1... for rules, D1... for dimensions
+  Type type = Type::Coincident;
+  std::vector<std::string> refs;
+  double sign = 1;   // orientation chosen when the constraint was made
+  double fixU = 0, fixV = 0;
+  bool isDimension() const { return type >= Type::Distance; }
+};
+const char* toString(SketchConstraint::Type t);
+bool sketchConstraintTypeFromString(const std::string& s, SketchConstraint::Type& out);
+
+// Result of the last constraint solve of a sketch.
+struct SketchSolveInfo {
+  enum class State { NoConstraints, Under, Full, Over };
+  State state = State::NoConstraints;
+  int dof = 0;              // free degrees of freedom left
+  std::set<std::string> determined; // parameter keys fixed by constraints or values
+  std::string message;      // e.g. which lines do not form closed loops
+};
+
+// 2D geometry of a sketch curve in sketch coordinates.
+struct SketchCurve2D {
+  enum class Type { Line, Circle, Arc };
+  Type type = Type::Line;
+  gp_Pnt2d a, b;      // line ends; arc start / end
+  gp_Pnt2d c;         // circle / arc centre
+  double r = 0;
+  double a1 = 0, a2 = 0; // arc angles (degrees, counter-clockwise a1 -> a2)
+};
 
 // Closed profiles on one of the standard planes, optionally offset along the
 // plane normal. Produces planar faces (with holes for nested profiles).
@@ -66,10 +137,62 @@ public:
   std::string addRectangle(std::string x, std::string y, std::string w, std::string h);
   std::string addCircle(std::string cx, std::string cy, std::string d);
   std::string addPolygon(const std::vector<std::pair<std::string, std::string>>& corners);
+  std::string addLine(std::string x1, std::string y1, std::string x2, std::string y2, bool construction = false);
+  // Arc counter-clockwise from angle a1 to a2 (degrees).
+  std::string addArc(std::string cx, std::string cy, std::string r, std::string a1, std::string a2, bool construction = false);
+  // Also removes the constraints that use the entity.
   bool removeEntity(const std::string& name);
   const std::vector<SketchEntity>& entities() const { return entities_; }
+  SketchEntity* entity(const std::string& name);
+  const SketchEntity* entity(const std::string& name) const;
   // Used by file loading: recreates an entity with default expressions.
   void addEntityRaw(SketchEntity e);
+  bool setConstruction(const std::string& name, bool on);
+
+  // ---- Constraints
+  // Adds a constraint (name assigned). For dimensions `value` is the
+  // expression of the new parameter; empty = the current measured value.
+  // The orientation (sign) is taken from the current geometry.
+  // Returns the constraint name, or empty with `error` set.
+  std::string addConstraint(SketchConstraint c, const std::string& value = {}, std::string* error = nullptr);
+  bool removeConstraint(const std::string& name);
+  const std::vector<SketchConstraint>& constraints() const { return constraints_; }
+  const SketchConstraint* constraint(const std::string& name) const;
+  // Used by file loading (name and parameter kept as given).
+  void addConstraintRaw(SketchConstraint c);
+  // Measured value of a dimension in the current geometry (mm or degrees).
+  bool measure(const SketchConstraint& c, double& out) const;
+
+  // Dimensions typed on the shapes themselves (e.g. a rectangle's width) are
+  // fixed for the solver: dragging and other constraints never change them.
+  std::set<std::string> locked;
+  // Parameter keys held at their value during the next recompute (the grip
+  // being dragged). Not saved.
+  std::set<std::string> hold;
+
+  const SketchSolveInfo& solveInfo() const { return solveInfo_; }
+
+  // ---- Geometry queries (current evaluated values)
+  bool pointAt(const std::string& ref, gp_Pnt2d& out) const;
+  bool curveAt(const std::string& ref, SketchCurve2D& out) const;
+  bool isPointRef(const std::string& ref) const;
+  bool isCurveRef(const std::string& ref) const;
+  // Every point and curve reference of the sketch (origin first).
+  std::vector<std::string> pointRefs() const;
+  std::vector<std::string> curveRefs() const;
+  // Entity a reference belongs to ("L1.P2" -> "L1"); empty for the origin.
+  static std::string entityOf(const std::string& ref);
+  // Parameter keys that move a point / the whole entity.
+  std::vector<std::string> keysOfPoint(const std::string& ref) const;
+  std::vector<std::string> keysOfEntity(const std::string& name) const;
+
+  // Edges of open line/arc chains and of construction geometry in model
+  // space (for display; closed loops are part of the faces).
+  TopoDS_Shape openCurves() const;
+  TopoDS_Shape constructionCurves() const;
+  // Non-construction open chain of lines/arcs as one wire (sweep path).
+  // Returns error text.
+  std::string pathWire(TopoDS_Wire& out) const;
 
   // Plane frame. For a sketch on a face it is the frame found by the last
   // recompute.
@@ -77,6 +200,7 @@ public:
   std::vector<kernel::Profile2D> profiles() const; // from evaluated values
 
   bool onFace() const { return !faceFeature.empty(); }
+  bool onPlaneFeature() const { return !planeFeature.empty(); }
   std::vector<std::string> dependencies() const override;
   std::vector<std::string> consumes() const override { return {}; }
   std::string passThroughId() const override { return {}; }
@@ -89,11 +213,19 @@ public:
   // persistent name. `plane` is ignored then.
   std::string faceFeature;
   std::string faceRef;
+  // Sketch on a construction plane (feature id). `plane` is ignored then.
+  std::string planeFeature;
 
 private:
   std::string freeName(char prefix) const;
+  std::string freeConstraintName(char prefix) const;
+  // Runs the constraint solver and writes the solved values back into the
+  // parameters. Returns error text.
+  std::string solve();
   std::vector<SketchEntity> entities_;
+  std::vector<SketchConstraint> constraints_;
   gp_Ax3 faceFrame_;
+  SketchSolveInfo solveInfo_;
 };
 
 enum class ExtrudeOperation { NewBody, Join, Cut, Intersect };
@@ -144,7 +276,7 @@ private:
 // Turns all profiles of a sketch about one of the sketch axes (U = the
 // sketch's horizontal axis, V = its vertical axis, both through the sketch
 // origin) by Angle degrees. Join / Cut / Intersect as for Extrude.
-enum class RevolveAxis { SketchU, SketchV };
+enum class RevolveAxis { SketchU, SketchV, SketchLine };
 const char* toString(RevolveAxis a);
 bool revolveAxisFromString(const std::string& s, RevolveAxis& out);
 
@@ -159,10 +291,13 @@ public:
   void replaceBodyDependency(const std::string& from, const std::string& to) override {
     if (targetId == from) targetId = to;
   }
-  // The axis in model space for a sketch frame.
+  // The axis in model space for a sketch frame (U / V only).
   static gp_Ax1 axisFor(const gp_Ax3& frame, RevolveAxis a);
+  // The axis for a sketch, including a line of the sketch. Returns error text.
+  static std::string axisFor(const SketchFeature& sketch, RevolveAxis a, const std::string& lineRef, gp_Ax1& out);
 
   RevolveAxis axis;
+  std::string axisRef; // SketchLine: a line of the sketch (e.g. a construction line "L3")
   ExtrudeOperation operation;
   std::string targetId;
 };

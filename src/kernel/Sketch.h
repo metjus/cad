@@ -21,14 +21,23 @@ const char* toString(SketchPlane p);
 bool sketchPlaneFromString(const std::string& s, SketchPlane& out);
 gp_Ax3 sketchFrame(SketchPlane plane, double offset);
 
+// One piece of a closed loop: a straight segment a -> b, or an arc a -> b
+// through `mid`.
+struct Segment2D {
+  bool arc = false;
+  gp_Pnt2d a, b, mid;
+  std::string name; // e.g. "L3" - the edge is named "<name>.1"
+};
+
 // A closed profile in sketch coordinates (mm).
 struct Profile2D {
-  enum class Kind { Polygon, Circle };
+  enum class Kind { Polygon, Circle, Loop };
   std::string name; // e.g. "R1", "C2" - becomes part of persistent names
   Kind kind = Kind::Polygon;
-  std::vector<gp_Pnt2d> points; // polygon corners (closed implicitly)
+  std::vector<gp_Pnt2d> points; // polygon corners (closed implicitly); Loop: a fine polyline of the loop
   gp_Pnt2d center;
   double radius = 0;
+  std::vector<Segment2D> segments; // Loop only, in order, each starting where the previous ends
 };
 
 // Builds planar faces from closed profiles. A profile lying completely

@@ -485,6 +485,91 @@ TEST(SketchEditing, SelectMoveReshapeDeleteAndDimensions) {
   w.finishSketch();
 }
 
+TEST(SketchConstraintsUi, LinesArcsConstraintsAndDimensions) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  const std::string sk = w.startSketch(hcad::kernel::SketchPlane::XY);
+  auto sketch = [&] { return static_cast<const hcad::doc::SketchFeature*>(w.document().feature(sk)); };
+  using T = hcad::doc::SketchConstraint::Type;
+  using S = hcad::doc::SketchSolveInfo::State;
+  // A closed chain of four lines: joined ends and horizontal / vertical rules.
+  w.commands().trigger("sketch.line");
+  ASSERT_EQ(w.sketchMode()->tool(), SketchMode::Tool::Line);
+  w.sketchMode()->clickAt(5, 5);
+  w.sketchMode()->clickAt(35, 5);
+  w.sketchMode()->clickAt(35, 25);
+  w.sketchMode()->clickAt(5, 25);
+  w.sketchMode()->clickAt(5, 5); // back on the first point closes the chain
+  ASSERT_EQ(sketch()->entities().size(), 4u);
+  int coincident = 0, hv = 0;
+  for (const auto& c : sketch()->constraints()) {
+    if (c.type == T::Coincident) ++coincident;
+    if (c.type == T::Horizontal || c.type == T::Vertical) ++hv;
+  }
+  EXPECT_EQ(coincident, 4);
+  EXPECT_EQ(hv, 4);
+  EXPECT_FALSE(sketch()->result.body.isNull()); // the loop is a profile
+  EXPECT_EQ(sketch()->solveInfo().state, S::Under);
+  EXPECT_EQ(sketch()->solveInfo().dof, 4);
+  EXPECT_TRUE(w.undo()); // one undo step per line
+  EXPECT_EQ(sketch()->entities().size(), 3u);
+  EXPECT_TRUE(w.redo());
+  EXPECT_EQ(sketch()->entities().size(), 4u);
+
+  // Constraints from the selection.
+  EXPECT_TRUE(w.sketchMode()->toolKey(Qt::Key_Escape));
+  SketchEditor* ed = w.sketchEditor();
+  std::string err;
+  ed->select({});
+  EXPECT_EQ(w.applySketchConstraint(T::Parallel, &err), "");
+  EXPECT_NE(err.find("Select two lines"), std::string::npos);
+  ASSERT_TRUE(ed->select("L1"));
+  const std::string d1 = w.applySketchConstraint(T::Distance, &err); // length of L1
+  ASSERT_FALSE(d1.empty()) << err;
+  ASSERT_TRUE(ed->select("L2"));
+  const std::string d2 = w.applySketchConstraint(T::Distance, &err);
+  ASSERT_FALSE(d2.empty()) << err;
+  ASSERT_TRUE(ed->select("L1.P1"));
+  ASSERT_TRUE(ed->toggle("O"));
+  ASSERT_FALSE(w.applySketchConstraint(T::Coincident, &err).empty()) << err;
+  EXPECT_EQ(sketch()->solveInfo().state, S::Full);
+  EXPECT_NEAR(sketch()->value("L1.X1"), 0, 1e-6);
+  EXPECT_NEAR(sketch()->value("L2.Y2"), 20, 1e-6);
+  // Typing a dimension drives the geometry; the rest follows.
+  EXPECT_EQ(ed->editDimension(d1, "40"), "");
+  EXPECT_NEAR(sketch()->value("L3.X1"), 40, 1e-6);
+  // A redundant rule is refused with a reason and changes nothing.
+  const size_t before = sketch()->constraints().size();
+  ASSERT_TRUE(ed->select("L1"));
+  EXPECT_EQ(w.applySketchConstraint(T::Horizontal, &err), "");
+  EXPECT_FALSE(err.empty());
+  EXPECT_EQ(sketch()->constraints().size(), before);
+  // Dragging a fully constrained point is refused.
+  EXPECT_NE(ed->beginDrag("L1", 0, gp_Pnt2d(0, 0)), "");
+
+  // A construction line is not a profile edge and can be the revolve axis.
+  w.commands().trigger("sketch.line");
+  w.sketchMode()->clickAt(-10, 0);
+  w.sketchMode()->clickAt(-10, 30);
+  EXPECT_TRUE(w.sketchMode()->toolKey(Qt::Key_Escape));
+  ASSERT_TRUE(ed->select("L5"));
+  EXPECT_TRUE(w.toggleConstruction());
+  EXPECT_TRUE(sketch()->entity("L5")->construction);
+  // An arc whose start snaps onto a line end gets joined to it.
+  w.commands().trigger("sketch.arc");
+  w.sketchMode()->clickAtRef(40, 20, "L2.P2");
+  w.sketchMode()->clickAt(60, 20);
+  w.sketchMode()->clickAt(50, 30);
+  ASSERT_NE(sketch()->entity("A1"), nullptr);
+  bool joined = false;
+  for (const auto& c : sketch()->constraints())
+    if (c.type == T::Coincident && std::find(c.refs.begin(), c.refs.end(), "L2.P2") != c.refs.end()) joined = true;
+  EXPECT_TRUE(joined);
+  w.finishSketch();
+  EXPECT_FALSE(w.addRevolve(sk, hcad::doc::RevolveAxis::SketchV, "360 deg", hcad::doc::ExtrudeOperation::NewBody, {}, &err).empty())
+      << err;
+}
+
 TEST(MainWindow, RevolveFromTheUi) {
   MainWindow w(Preferences{});
   w.newEmptyProject(false);

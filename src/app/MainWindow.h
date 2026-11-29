@@ -148,6 +148,11 @@ public:
   std::string addFaceExtrude(const std::string& bodyId, const std::string& faceRef, const std::string& distance,
                              doc::ExtrudeOperation op, std::string* error = nullptr);
   void setSnapStep(double mm);
+  // Adds a sketch constraint of the given kind for the current sketch
+  // selection (Distance = "Dimension": the kind follows the selection).
+  // Returns the constraint name, or empty with `error` set.
+  std::string applySketchConstraint(doc::SketchConstraint::Type type, std::string* error = nullptr);
+  bool toggleConstruction();
   // Drag arrow for a feature's main length (extrude distance, fillet radius,
   // chamfer distance). Returns false if the feature has none.
   bool attachHandle(const std::string& featureId);
@@ -254,12 +259,20 @@ private:
   QDockWidget* timelineDock_ = nullptr;
   SketchMode* sketch_ = nullptr;
   QToolBar* sketchBar_ = nullptr;
+  QToolBar* sketchRulesBar_ = nullptr;
   QComboBox* snapBox_ = nullptr;
   std::string sketchId_;
   int sketchSavedActive_ = -1;
   DragHandle* handle_ = nullptr;
   SketchEditor* sketchEdit_ = nullptr;
   void buildInspectDocks();
+  void setupSketchDrawing();
+  void registerSketchCommands();
+  void buildSketchConstraintBar(QToolBar* bar);
+  void refreshSketchStatus();
+  QString sketchStatusText(const doc::SketchFeature& s) const;
+  std::string chainFirst_, chainLast_; // line chain being drawn
+  QLabel* dofLabel_ = nullptr;
   void refreshMeasure();
   void clearMeasureGraphics();
   QDockWidget* measureDock_ = nullptr;

@@ -10,6 +10,7 @@ add_executable(hcad_tests
   test_export.cpp
   test_measure.cpp
   test_document_io.cpp
+  test_constraints.cpp
 )
 target_link_libraries(hcad_tests PRIVATE hcad_document GTest::gtest GTest::gtest_main)
 target_compile_definitions(hcad_tests PRIVATE HCAD_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")

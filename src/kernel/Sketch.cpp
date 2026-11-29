@@ -26,6 +26,8 @@
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Circ.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <gp_Pln.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_BuilderAlgo.hxx>
@@ -169,6 +171,7 @@ std::string checkProfile(const Profile2D& pr) {
     return {};
   }
   const auto& p = pr.points;
+  if (pr.kind == Profile2D::Kind::Loop && pr.segments.size() < 2) return "Profile " + pr.name + " needs at least two pieces";
   if (p.size() < 3) return "Profile " + pr.name + " needs at least three corners";
   for (size_t i = 0; i < p.size(); ++i)
     if (p[i].Distance(p[(i + 1) % p.size()]) <= kTol) return "Profile " + pr.name + " has a side of zero length";
@@ -199,6 +202,30 @@ BuiltWire buildWire(const Profile2D& pr, const gp_Ax3& frame, NamedShape& names)
     names.nameEdge(pr.name + ".1", e);
     out.wire = BRepBuilderAPI_MakeWire(e);
     out.ccw = true;
+    return out;
+  }
+  if (pr.kind == Profile2D::Kind::Loop) {
+    // Shared vertices so the wire is closed exactly.
+    std::vector<TopoDS_Vertex> verts;
+    for (const auto& sg : pr.segments) verts.push_back(BRepBuilderAPI_MakeVertex(ElSLib::Value(sg.a.X(), sg.a.Y(), pln)));
+    BRepBuilderAPI_MakeWire mw;
+    for (size_t i = 0; i < pr.segments.size(); ++i) {
+      const auto& sg = pr.segments[i];
+      const TopoDS_Vertex& va = verts[i];
+      const TopoDS_Vertex& vb = verts[(i + 1) % verts.size()];
+      TopoDS_Edge e;
+      if (sg.arc) {
+        Handle(Geom_TrimmedCurve) arc = GC_MakeArcOfCircle(ElSLib::Value(sg.a.X(), sg.a.Y(), pln), ElSLib::Value(sg.mid.X(), sg.mid.Y(), pln),
+                                                           ElSLib::Value(sg.b.X(), sg.b.Y(), pln)).Value();
+        e = BRepBuilderAPI_MakeEdge(arc, va, vb);
+      } else {
+        e = BRepBuilderAPI_MakeEdge(va, vb);
+      }
+      names.nameEdge(sg.name + ".1", e);
+      mw.Add(e);
+    }
+    out.wire = mw.Wire();
+    out.ccw = signedArea(pr.points) > 0;
     return out;
   }
   std::vector<TopoDS_Vertex> verts;

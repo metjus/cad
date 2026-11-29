@@ -360,6 +360,7 @@ void MainWindow::buildUi() {
   });
   connect(sketch_, &SketchMode::emptyClick, this, [this] { sketchEdit_->select({}); });
   sketch_->setSelectKeys([this](int k) { return sketchEdit_->key(k); });
+  setupSketchDrawing();
   // Double-click on a sketch in the model opens it for editing.
   connect(view_, &OcctViewWidget::doubleClicked, this, [this](const QPoint&) {
     if (inSketch()) return;
@@ -508,8 +509,11 @@ void MainWindow::registerCommands() {
      "Select, move and reshape sketch shapes; click a dimension to type it (Esc also switches here)"},
     {"sketch.rectangle", "Rectangle", "R", "sketch-rectangle", SketchMode::Tool::Rectangle, "Draw a rectangle from two corners"},
     {"sketch.circle", "Circle", "C", "sketch-circle", SketchMode::Tool::Circle, "Draw a circle from its centre and a point on it"},
-    {"sketch.polygon", "Polygon", "L", "sketch-line", SketchMode::Tool::Polygon,
+    {"sketch.polygon", "Polygon", "P", "sketch-polygon", SketchMode::Tool::Polygon,
      "Draw a closed polygon corner by corner; click the first corner or press Enter to close it"},
+    {"sketch.line", "Line", "L", "sketch-line", SketchMode::Tool::Line,
+     "Draw connected lines click by click; ends snap to existing points. Close on the first point, Enter or Esc ends the chain"},
+    {"sketch.arc", "Arc", "A", "sketch-arc", SketchMode::Tool::Arc, "Draw an arc: click its start, its end, then a point on the arc"},
   };
   for (const auto& t : tools) {
     const SketchMode::Tool tool = t.t;
@@ -522,6 +526,7 @@ void MainWindow::registerCommands() {
                  "Sketch", QKeySequence("Ctrl+Return"), "sketch-finish", false, [this] { finishSketch(); }};
   fin.enabled = [this] { return inSketch(); };
   c.add(std::move(fin));
+  registerSketchCommands();
 
   // ---- Selection modes
   const struct { SelectionMode m; const char* id; const char* text; const char* key; const char* icon; const char* desc; } modes[] = {
@@ -639,7 +644,11 @@ void MainWindow::buildMenus() {
   addAll(menuBar()->addMenu("&Edit"), {"edit.undo", "edit.redo", "", "edit.deleteStep", "edit.suppress", "", "edit.rollToEnd",
                                        "edit.deleteAfterMarker"});
   addAll(menuBar()->addMenu("&Create"), {"create.sketch", "create.extrude", "create.revolve", "", "create.fillet", "create.chamfer"});
-  addAll(menuBar()->addMenu("S&ketch"), {"sketch.select", "sketch.rectangle", "sketch.circle", "sketch.polygon", "", "sketch.finish"});
+  addAll(menuBar()->addMenu("S&ketch"), {"sketch.select", "sketch.line", "sketch.arc", "sketch.rectangle", "sketch.circle", "sketch.polygon", "",
+                                              "sketch.dimension", "sketch.coincident", "sketch.horizontal", "sketch.vertical",
+                                              "sketch.parallel", "sketch.perpendicular", "sketch.equal", "sketch.tangent",
+                                              "sketch.midpoint", "sketch.concentric", "sketch.fix", "sketch.hdistance",
+                                              "sketch.vdistance", "sketch.construction", "", "sketch.finish"});
   auto* select = menuBar()->addMenu("&Select");
   auto* modeGroup = new QActionGroup(this);
   for (const char* id : {"select.vertex", "select.edge", "select.face", "select.object"}) {
@@ -695,7 +704,8 @@ void MainWindow::buildToolbars() {
   sketchBar_->setIconSize(QSize(24, 24));
   sketchBar_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
   addToolBar(Qt::TopToolBarArea, sketchBar_);
-  for (const char* id : {"sketch.select", "sketch.rectangle", "sketch.circle", "sketch.polygon"}) sketchBar_->addAction(c.action(id));
+  for (const char* id : {"sketch.select", "sketch.line", "sketch.arc", "sketch.rectangle", "sketch.circle", "sketch.polygon"})
+    sketchBar_->addAction(c.action(id));
   sketchBar_->addSeparator();
   auto* snapLabel = new QLabel("  Snap ");
   snapLabel->setToolTip("Clicked points snap to this grid step. Hold Ctrl to place a point freely.");
@@ -710,6 +720,15 @@ void MainWindow::buildToolbars() {
   sketchBar_->addSeparator();
   sketchBar_->addAction(c.action("sketch.finish"));
   sketchBar_->hide();
+  sketchRulesBar_ = new QToolBar("Sketch Constraints", this);
+  sketchRulesBar_->setObjectName("sketchRulesBar");
+  sketchRulesBar_->setMovable(false);
+  sketchRulesBar_->setIconSize(QSize(22, 22));
+  sketchRulesBar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+  addToolBarBreak(Qt::TopToolBarArea);
+  addToolBar(Qt::TopToolBarArea, sketchRulesBar_);
+  buildSketchConstraintBar(sketchRulesBar_);
+  sketchRulesBar_->hide();
 }
 
 void MainWindow::showShortcuts() {
@@ -809,6 +828,7 @@ int MainWindow::recomputeAndRefresh() {
   onViewportSelection();
   if (sketch_ && sketch_->active()) sketch_->redisplay();
   if (sketchEdit_ && inSketch()) sketchEdit_->redisplay();
+  refreshSketchStatus();
   refreshHandle();
   if (imageBox_ && imageBox_->isVisible()) {
     if (doc_.image(currentImage_)) showImage(currentImage_);
@@ -1005,17 +1025,31 @@ void MainWindow::refreshProperties() {
     featureForm_->addRow("Operation", new QLabel(op));
     featureForm_->addRow("Sketch", new QLabel(QString::fromStdString(rv->inputId())));
     auto* axisBox = new QComboBox;
-    axisBox->addItem("Sketch horizontal axis (U)", static_cast<int>(doc::RevolveAxis::SketchU));
-    axisBox->addItem("Sketch vertical axis (V)", static_cast<int>(doc::RevolveAxis::SketchV));
-    axisBox->setCurrentIndex(rv->axis == doc::RevolveAxis::SketchU ? 0 : 1);
+    axisBox->setObjectName("revolveAxis");
+    axisBox->addItem("Sketch horizontal axis (U)", QString("U"));
+    axisBox->addItem("Sketch vertical axis (V)", QString("V"));
+    if (const auto* sk = dynamic_cast<const doc::SketchFeature*>(doc_.feature(rv->inputId())))
+      for (const auto& en : sk->entities())
+        if (en.kind == doc::SketchEntity::Kind::Line)
+          axisBox->addItem(QString("Line %1%2").arg(QString::fromStdString(en.name), en.construction ? " (construction)" : ""),
+                           QString::fromStdString("L:" + en.name));
+    const QString cur = rv->axis == doc::RevolveAxis::SketchU   ? QString("U")
+                        : rv->axis == doc::RevolveAxis::SketchV ? QString("V")
+                                                                : QString::fromStdString("L:" + rv->axisRef);
+    axisBox->setCurrentIndex(std::max(0, axisBox->findData(cur)));
     const std::string fid = rv->id();
     connect(axisBox, &QComboBox::currentIndexChanged, this, [this, fid, axisBox](int) {
-      const auto a = static_cast<doc::RevolveAxis>(axisBox->currentData().toInt());
-      QMetaObject::invokeMethod(this, [this, fid, a] {
+      const QString d = axisBox->currentData().toString();
+      QMetaObject::invokeMethod(this, [this, fid, d] {
         auto* r = dynamic_cast<doc::RevolveFeature*>(doc_.feature(fid));
-        if (!r || r->axis == a) return;
+        if (!r) return;
+        const auto a = d == "U" ? doc::RevolveAxis::SketchU : d == "V" ? doc::RevolveAxis::SketchV : doc::RevolveAxis::SketchLine;
+        const std::string ref = a == doc::RevolveAxis::SketchLine ? d.mid(2).toStdString() : std::string();
+        if (r->axis == a && r->axisRef == ref) return;
         beginChange("Revolve axis");
-        static_cast<doc::RevolveFeature*>(doc_.feature(fid))->axis = a;
+        r = static_cast<doc::RevolveFeature*>(doc_.feature(fid));
+        r->axis = a;
+        r->axisRef = ref;
         recomputeAndRefresh();
       }, Qt::QueuedConnection);
     });
@@ -1038,7 +1072,7 @@ void MainWindow::refreshProperties() {
       h->addWidget(new QLabel(QString("%1 (%2)").arg(QString::fromStdString(en.name), doc::toString(en.kind))), 1);
       auto* rm = new QToolButton;
       rm->setIcon(Icons::get("edit-delete"));
-      rm->setToolTip("Delete this profile from the sketch");
+      rm->setToolTip("Delete this shape (and its constraints) from the sketch");
       rm->setAutoRaise(true);
       const std::string name = en.name;
       connect(rm, &QToolButton::clicked, this, [this, fid, name] {
@@ -1051,8 +1085,39 @@ void MainWindow::refreshProperties() {
         }, Qt::QueuedConnection);
       });
       h->addWidget(rm);
-      featureForm_->addRow("Profile", row);
+      featureForm_->addRow(en.construction ? "Construction" : "Shape", row);
     }
+    for (const auto& con : sk->constraints()) {
+      auto* row = new QWidget;
+      auto* h = new QHBoxLayout(row);
+      h->setContentsMargins(0, 0, 0, 0);
+      QString refs;
+      for (const auto& r : con.refs) refs += (refs.isEmpty() ? "" : ", ") + QString::fromStdString(r);
+      QString text = QString("%1 %2 (%3)").arg(QString::fromStdString(con.name), doc::toString(con.type), refs);
+      if (con.isDimension())
+        if (const auto* p = sk->param(con.name)) text += " = " + QString::fromStdString(p->expression);
+      auto* lbl = new QLabel(text);
+      lbl->setWordWrap(true);
+      h->addWidget(lbl, 1);
+      auto* rm = new QToolButton;
+      rm->setIcon(Icons::get("edit-delete"));
+      rm->setToolTip("Delete this constraint");
+      rm->setAutoRaise(true);
+      const std::string name = con.name;
+      connect(rm, &QToolButton::clicked, this, [this, fid, name] {
+        QMetaObject::invokeMethod(this, [this, fid, name] {
+          auto* s = dynamic_cast<doc::SketchFeature*>(doc_.feature(fid));
+          if (!s) return;
+          beginChange(QString("Delete constraint %1").arg(QString::fromStdString(name)));
+          static_cast<doc::SketchFeature*>(doc_.feature(fid))->removeConstraint(name);
+          recomputeAndRefresh();
+        }, Qt::QueuedConnection);
+      });
+      h->addWidget(rm);
+      featureForm_->addRow("Constraint", row);
+    }
+    if (!sk->constraints().empty() || !sk->solveInfo().message.empty())
+      featureForm_->addRow("Solver", new QLabel(sketchStatusText(*sk)));
     if (!inSketch()) {
       auto* editBtn = new QPushButton("Edit Sketch");
       connect(editBtn, &QPushButton::clicked, this, [this, fid] {

@@ -352,6 +352,7 @@ bool MainWindow::undo() {
   if (inSketch() && !doc_.feature(sketchId_)) {
     sketch_->end();
     sketchBar_->hide();
+    sketchRulesBar_->hide();
     sketchId_.clear();
   }
   recomputeAndRefresh();
@@ -577,6 +578,7 @@ void MainWindow::editSketch(const std::string& id) {
   if (s->onFace()) view_->lookAlong(frame.Direction(), frame.YDirection(), true);
   else view_->setStandardView(viewFor(s->plane), true);
   sketchBar_->show();
+  sketchRulesBar_->show();
   setSelectionMode(SelectionMode::Object);
   showFeature(id);
   commands_->refreshStates();
@@ -588,6 +590,7 @@ void MainWindow::finishSketch() {
   sketchEdit_->clear();
   sketch_->end();
   sketchBar_->hide();
+  sketchRulesBar_->hide();
   const std::string id = sketchId_;
   sketchId_.clear();
   scene_->setActiveSketch({});

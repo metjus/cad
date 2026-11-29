@@ -45,6 +45,27 @@ void SceneSync::rebuild(const doc::Document& doc) {
   bodies_.clear();
 
   for (const doc::Feature* f : doc.tipFeatures()) {
+    if (const auto* sk = dynamic_cast<const doc::SketchFeature*>(f); sk && !sk->suppressed) {
+      // Lines and arcs that do not close a profile (solid) and construction
+      // geometry (dashed). Picking them is done by the sketch editor.
+      const bool active = f->id() == activeSketch_;
+      auto showCurves = [&](const TopoDS_Shape& s, Aspect_TypeOfLine type, const Quantity_Color& c) {
+        if (s.IsNull()) return;
+        Handle(AIS_Shape) w = new AIS_Shape(s);
+        w->SetColor(c);
+        w->Attributes()->SetWireAspect(new Prs3d_LineAspect(c, type, 2.0));
+        w->Attributes()->SetLineAspect(new Prs3d_LineAspect(c, type, 2.0));
+        view_->markHelper(w);
+        ctx->Display(w, AIS_WireFrame, -1, false);
+        ctx->Deactivate(w);
+        if (active) ctx->SetZLayer(w, Graphic3d_ZLayerId_Topmost);
+      };
+      try {
+        showCurves(sk->openCurves(), Aspect_TOL_SOLID, rgb(120, 180, 255));
+        showCurves(sk->constructionCurves(), Aspect_TOL_DASH, rgb(150, 160, 175));
+      } catch (const Standard_Failure&) {
+      }
+    }
     if (f->result.body.isNull()) continue;
     Handle(AIS_Shape) ais = new AIS_Shape(f->result.body.shape());
     const bool isSurface = f->result.nurbs.has_value();

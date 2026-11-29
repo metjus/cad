@@ -9,6 +9,7 @@ add_library(hcad_core STATIC
   core/Expression.cpp
   core/Units.cpp
   core/FuzzyMatch.cpp
+  core/ConstraintSolver.cpp
 )
 target_include_directories(hcad_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -43,6 +44,7 @@ add_library(hcad_document STATIC
   document/ParameterTable.cpp
   document/Feature.cpp
   document/Features.cpp
+  document/SketchFeature.cpp
   document/Document.cpp
   document/Serialization.cpp
 )
@@ -67,6 +69,7 @@ if(HCAD_BUILD_APP)
     app/MainWindowExport.cpp
     app/MainWindowInspect.cpp
     app/MainWindowImage.cpp
+    app/MainWindowSketch.cpp
     app/CrashHandler.cpp app/CrashHandler.h
     app/SketchMode.cpp app/SketchMode.h
     app/SketchEditor.cpp app/SketchEditor.h
