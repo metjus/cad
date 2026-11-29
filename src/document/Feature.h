@@ -58,6 +58,13 @@ public:
   const std::string& inputId() const { return inputId_; }
   void setInputId(std::string id) { inputId_ = std::move(id); }
 
+  // Every feature whose result this one reads. Must all come earlier in the
+  // history. Default: the input feature.
+  virtual std::vector<std::string> dependencies() const;
+  // Feature whose result a *suppressed* instance of this feature passes on
+  // unchanged (empty = nothing).
+  virtual std::string passThroughId() const { return inputId_; }
+
   bool suppressed = false;
   FeatureStatus status = FeatureStatus::NotComputed;
   std::string error;

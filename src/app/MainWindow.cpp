@@ -596,7 +596,7 @@ void MainWindow::refreshProjectTree() {
     it->setToolTip(0, QString::fromStdString(f->summary()));
   }
   for (const auto& m : doc_.meshes()) {
-    auto* it = new QTreeWidgetItem(meshes, {QString("%1 (%2)").arg(QString::fromStdString(m.mesh.name), QString::fromStdString(m.id))});
+    auto* it = new QTreeWidgetItem(meshes, {QString("%1 (%2)").arg(QString::fromStdString(m.mesh->name), QString::fromStdString(m.id))});
     it->setData(0, Qt::UserRole, QString::fromStdString(m.id));
     it->setData(0, Qt::UserRole + 1, "mesh");
   }

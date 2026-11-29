@@ -3,6 +3,7 @@
 #include "document/Features.h"
 #include "mesh/MeshIO.h"
 
+#include <algorithm>
 #include <chrono>
 #include <set>
 
@@ -13,6 +14,48 @@ std::string Document::nextId(const std::string& prefix) const {
     std::string id = prefix + std::to_string(i);
     if (!feature(id)) return id;
   }
+}
+
+Feature* Document::insertFeature(std::unique_ptr<Feature> f) {
+  Feature* raw = f.get();
+  if (rollback_ < 0 || rollback_ >= static_cast<int>(features_.size()) - 1) {
+    features_.push_back(std::move(f));
+    rollback_ = -1;
+  } else {
+    features_.insert(features_.begin() + rollback_ + 1, std::move(f));
+    ++rollback_;
+  }
+  return raw;
+}
+
+bool Document::removeFeature(const std::string& id) {
+  const int i = indexOf(id);
+  if (i < 0) return false;
+  features_.erase(features_.begin() + i);
+  if (rollback_ >= i) --rollback_;
+  if (rollback_ >= static_cast<int>(features_.size()) - 1) rollback_ = -1;
+  return true;
+}
+
+int Document::deleteAfterMarker() {
+  if (rollback_ < 0) return 0;
+  const int n = static_cast<int>(features_.size()) - rollback_ - 1;
+  if (n > 0) features_.erase(features_.begin() + rollback_ + 1, features_.end());
+  rollback_ = -1;
+  return std::max(n, 0);
+}
+
+int Document::indexOf(const std::string& id) const {
+  for (size_t i = 0; i < features_.size(); ++i)
+    if (features_[i]->id() == id) return static_cast<int>(i);
+  return -1;
+}
+
+void Document::clear() {
+  params_ = ParameterTable();
+  features_.clear();
+  meshes_.clear();
+  rollback_ = -1;
 }
 
 Feature* Document::feature(const std::string& id) {
@@ -41,17 +84,28 @@ RecomputeReport Document::recompute() {
 
     if (rollback_ >= 0 && static_cast<int>(i) > rollback_) { f.status = FeatureStatus::RolledBack; continue; }
 
-    const Feature* input = f.inputId().empty() ? nullptr : feature(f.inputId());
-    if (!f.inputId().empty() && (!input || (input->status != FeatureStatus::Ok && input->status != FeatureStatus::Suppressed))) {
+    std::string depError;
+    for (const auto& dep : f.dependencies()) {
+      const int di = indexOf(dep);
+      const Feature* d = di >= 0 ? features_[di].get() : nullptr;
+      if (!d) depError = "Depends on '" + dep + "', which no longer exists";
+      else if (di >= static_cast<int>(i)) depError = "Depends on '" + dep + "', which comes later in the history";
+      else if (d->status != FeatureStatus::Ok && d->status != FeatureStatus::Suppressed)
+        depError = "Depends on '" + dep + "', which has no valid result";
+      if (!depError.empty()) break;
+    }
+    if (!depError.empty() && !f.suppressed) {
       f.status = FeatureStatus::Error;
-      f.error = "Depends on '" + f.inputId() + "', which has no valid result";
+      f.error = depError;
       ++rep.failed;
       rep.messages.push_back(f.id() + ": " + f.error);
       continue;
     }
     if (f.suppressed) {
       // A suppressed feature passes its input through unchanged.
-      if (input) f.result = input->result;
+      const std::string through = f.passThroughId();
+      const Feature* in = through.empty() ? nullptr : feature(through);
+      if (in && indexOf(through) < static_cast<int>(i)) f.result = in->result;
       f.status = FeatureStatus::Suppressed;
       continue;
     }
@@ -82,10 +136,9 @@ RecomputeReport Document::recompute() {
 
 std::vector<const Feature*> Document::tipFeatures() const {
   std::set<std::string> consumed;
-  for (size_t i = 0; i < features_.size(); ++i) {
-    const auto& f = features_[i];
+  for (const auto& f : features_) {
     if (f->status == FeatureStatus::RolledBack) continue;
-    if (!f->inputId().empty()) consumed.insert(f->inputId());
+    for (const auto& d : f->dependencies()) consumed.insert(d);
   }
   std::vector<const Feature*> tips;
   for (const auto& f : features_)
@@ -100,8 +153,8 @@ std::string Document::importMesh(const std::string& path, double unitToMm) {
   m.id = "Mesh" + std::to_string(meshes_.size() + 1);
   m.sourcePath = path;
   m.format = r.format;
-  m.mesh = std::move(r.mesh);
-  m.report = mesh::analyzeMesh(m.mesh);
+  m.report = mesh::analyzeMesh(r.mesh);
+  m.mesh = std::make_shared<const mesh::TriMesh>(std::move(r.mesh));
   meshes_.push_back(std::move(m));
   return {};
 }

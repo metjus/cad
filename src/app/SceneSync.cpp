@@ -76,7 +76,7 @@ void SceneSync::rebuild(const doc::Document& doc) {
 
   for (const auto& m : doc.meshes()) {
     if (!m.visible) continue;
-    Handle(AIS_Triangulation) tri = new AIS_Triangulation(kernel::toPolyTriangulation(m.mesh));
+    Handle(AIS_Triangulation) tri = new AIS_Triangulation(kernel::toPolyTriangulation(*m.mesh));
     // AIS_Triangulation reads the shading aspect directly; SetColor() alone
     // has no effect on it. Violet = reference mesh (never CAD geometry).
     Handle(Prs3d_ShadingAspect) shade = new Prs3d_ShadingAspect();

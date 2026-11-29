@@ -31,6 +31,11 @@ FeatureParam& Feature::addParam(std::string key, std::string label, ParamKind ki
   return params_.back();
 }
 
+std::vector<std::string> Feature::dependencies() const {
+  if (inputId_.empty()) return {};
+  return {inputId_};
+}
+
 const FeatureResult* Feature::inputResult(const FeatureContext& ctx) const {
   if (inputId_.empty()) return nullptr;
   const Feature* f = ctx.findFeature(inputId_);

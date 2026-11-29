@@ -1,0 +1,316 @@
+#include "document/Serialization.h"
+#include "document/Features.h"
+#include "mesh/MeshAnalysis.h"
+
+#include <nlohmann/json.hpp>
+
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+namespace hcad::doc {
+
+using nlohmann::json;
+
+namespace {
+
+constexpr const char* kFormatName = "HybridCAD project";
+
+// ---------------------------------------------------------------- base64
+const char* kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::string toBase64(const void* data, size_t n) {
+  const auto* p = static_cast<const unsigned char*>(data);
+  std::string out;
+  out.reserve((n + 2) / 3 * 4);
+  for (size_t i = 0; i < n; i += 3) {
+    const unsigned v = (unsigned(p[i]) << 16) | (i + 1 < n ? unsigned(p[i + 1]) << 8 : 0u) | (i + 2 < n ? p[i + 2] : 0u);
+    out += kB64[(v >> 18) & 63];
+    out += kB64[(v >> 12) & 63];
+    out += i + 1 < n ? kB64[(v >> 6) & 63] : '=';
+    out += i + 2 < n ? kB64[v & 63] : '=';
+  }
+  return out;
+}
+
+bool fromBase64(const std::string& s, std::vector<unsigned char>& out) {
+  int dec[256];
+  for (int& d : dec) d = -1;
+  for (int i = 0; i < 64; ++i) dec[static_cast<unsigned char>(kB64[i])] = i;
+  out.clear();
+  out.reserve(s.size() / 4 * 3);
+  unsigned v = 0;
+  int bits = 0;
+  for (char c : s) {
+    if (c == '=') break;
+    const int d = dec[static_cast<unsigned char>(c)];
+    if (d < 0) return false;
+    v = (v << 6) | unsigned(d);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push_back(static_cast<unsigned char>((v >> bits) & 0xFF));
+    }
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------- features
+json featureToJson(const Feature& f) {
+  json j;
+  j["type"] = f.type();
+  j["id"] = f.id();
+  if (!f.inputId().empty()) j["input"] = f.inputId();
+  if (f.suppressed) j["suppressed"] = true;
+  json params = json::object();
+  for (const auto& p : f.params()) params[p.key] = p.expression;
+  j["params"] = params;
+
+  if (const auto* e = dynamic_cast<const EdgeBlendFeature*>(&f)) {
+    j["edges"] = e->edgeRefs;
+  } else if (const auto* c = dynamic_cast<const ControlPointEditFeature*>(&f)) {
+    j["u"] = c->u;
+    j["v"] = c->v;
+  } else if (const auto* s = dynamic_cast<const SketchFeature*>(&f)) {
+    j["plane"] = kernel::toString(s->plane);
+    json ents = json::array();
+    for (const auto& en : s->entities()) {
+      json je{{"kind", toString(en.kind)}, {"name", en.name}};
+      if (en.kind == SketchEntity::Kind::Polygon) je["corners"] = en.corners;
+      ents.push_back(je);
+    }
+    j["entities"] = ents;
+  } else if (const auto* x = dynamic_cast<const ExtrudeFeature*>(&f)) {
+    j["operation"] = toString(x->operation);
+    if (!x->targetId.empty()) j["target"] = x->targetId;
+  }
+  return j;
+}
+
+std::unique_ptr<Feature> featureFromJson(const json& j, std::string& err) {
+  const std::string type = j.value("type", "");
+  const std::string id = j.value("id", "");
+  const std::string input = j.value("input", "");
+  if (id.empty()) { err = "A feature has no id"; return nullptr; }
+  std::unique_ptr<Feature> f;
+  if (type == "Box") {
+    f = std::make_unique<BoxFeature>(id, "10 mm", "10 mm", "10 mm");
+  } else if (type == "Chamfer" || type == "Fillet") {
+    f = std::make_unique<EdgeBlendFeature>(id, type == "Chamfer" ? EdgeBlendFeature::Kind::Chamfer : EdgeBlendFeature::Kind::Fillet,
+                                           input, j.value("edges", std::vector<std::string>{}), "1 mm");
+  } else if (type == "NURBS Surface") {
+    f = std::make_unique<NurbsSurfaceFeature>(id, "10 mm", "10 mm", 4, 4, 3);
+  } else if (type == "Move Control Point") {
+    f = std::make_unique<ControlPointEditFeature>(id, input, j.value("u", 0), j.value("v", 0), "0", "0", "0");
+  } else if (type == "Sketch") {
+    kernel::SketchPlane plane;
+    if (!kernel::sketchPlaneFromString(j.value("plane", ""), plane)) { err = id + ": unknown sketch plane"; return nullptr; }
+    auto s = std::make_unique<SketchFeature>(id, plane);
+    for (const auto& je : j.value("entities", json::array())) {
+      SketchEntity e;
+      const std::string kind = je.value("kind", "");
+      if (kind == "Rectangle") e.kind = SketchEntity::Kind::Rectangle;
+      else if (kind == "Circle") e.kind = SketchEntity::Kind::Circle;
+      else if (kind == "Polygon") e.kind = SketchEntity::Kind::Polygon;
+      else { err = id + ": unknown sketch entity '" + kind + "'"; return nullptr; }
+      e.name = je.value("name", "");
+      e.corners = je.value("corners", 0);
+      s->addEntityRaw(e);
+    }
+    f = std::move(s);
+  } else if (type == "Extrude") {
+    ExtrudeOperation op = ExtrudeOperation::NewBody;
+    if (!extrudeOperationFromString(j.value("operation", "New Body"), op)) { err = id + ": unknown extrude operation"; return nullptr; }
+    f = std::make_unique<ExtrudeFeature>(id, input, "10 mm", op, j.value("target", ""));
+  } else {
+    err = "Unknown feature type '" + type + "' (" + id + "). The file was probably made by a newer HybridCAD.";
+    return nullptr;
+  }
+  f->setInputId(input);
+  f->suppressed = j.value("suppressed", false);
+  if (j.contains("params")) {
+    for (const auto& [key, expr] : j["params"].items()) {
+      FeatureParam* p = f->param(key);
+      if (!p) { err = id + ": unknown parameter '" + key + "'"; return nullptr; }
+      p->expression = expr.get<std::string>();
+    }
+  }
+  return f;
+}
+
+// ---------------------------------------------------------------- meshes
+json meshToJson(const MeshReference& m, bool withData) {
+  json j{{"id", m.id}, {"name", m.mesh ? m.mesh->name : ""}, {"sourcePath", m.sourcePath},
+         {"format", m.format}, {"visible", m.visible}};
+  if (withData && m.mesh) {
+    // Little-endian float64 xyz triples and uint32 index triples.
+    j["vertexCount"] = m.mesh->vertices.size();
+    j["triangleCount"] = m.mesh->triangles.size();
+    j["vertices"] = toBase64(m.mesh->vertices.data(), m.mesh->vertices.size() * sizeof(mesh::Vec3));
+    j["triangles"] = toBase64(m.mesh->triangles.data(), m.mesh->triangles.size() * sizeof(mesh::Tri));
+  }
+  return j;
+}
+
+bool meshFromJson(const json& j, MeshReference& m, std::string& err) {
+  m.id = j.value("id", "");
+  m.sourcePath = j.value("sourcePath", "");
+  m.format = j.value("format", "");
+  m.visible = j.value("visible", true);
+  auto tm = std::make_shared<mesh::TriMesh>();
+  tm->name = j.value("name", "");
+  const size_t nv = j.value("vertexCount", size_t(0)), nt = j.value("triangleCount", size_t(0));
+  std::vector<unsigned char> buf;
+  if (!fromBase64(j.value("vertices", ""), buf) || buf.size() != nv * sizeof(mesh::Vec3)) {
+    err = "Mesh " + m.id + ": vertex data is damaged";
+    return false;
+  }
+  tm->vertices.resize(nv);
+  if (nv) std::memcpy(tm->vertices.data(), buf.data(), buf.size());
+  if (!fromBase64(j.value("triangles", ""), buf) || buf.size() != nt * sizeof(mesh::Tri)) {
+    err = "Mesh " + m.id + ": triangle data is damaged";
+    return false;
+  }
+  tm->triangles.resize(nt);
+  if (nt) std::memcpy(tm->triangles.data(), buf.data(), buf.size());
+  for (const auto& t : tm->triangles)
+    for (auto i : t)
+      if (i >= nv) { err = "Mesh " + m.id + ": triangle index out of range"; return false; }
+  m.report = mesh::analyzeMesh(*tm);
+  m.mesh = std::move(tm);
+  return true;
+}
+
+json documentToJson(const Document& doc, bool includeMeshes, const std::string& appVersion) {
+  json j;
+  j["format"] = kFormatName;
+  j["formatVersion"] = kProjectFormatVersion;
+  if (!appVersion.empty()) j["appVersion"] = appVersion;
+  json params = json::array();
+  for (const auto& p : doc.parameters().parameters())
+    params.push_back({{"name", p.name}, {"expression", p.expression}, {"comment", p.comment}});
+  j["parameters"] = params;
+  j["rollback"] = doc.rollbackIndex();
+  json feats = json::array();
+  for (const auto& f : doc.features()) feats.push_back(featureToJson(*f));
+  j["features"] = feats;
+  json meshes = json::array();
+  for (const auto& m : doc.meshes()) meshes.push_back(meshToJson(m, includeMeshes));
+  j["meshes"] = meshes;
+  return j;
+}
+
+std::string documentFromJson(Document& out, const json& j, bool readMeshes) {
+  if (j.value("format", "") != kFormatName) return "This is not a HybridCAD project file";
+  const int ver = j.value("formatVersion", 0);
+  if (ver < 1) return "The project file has no valid format version";
+  if (ver > kProjectFormatVersion)
+    return "The project was saved by a newer HybridCAD (format " + std::to_string(ver) + "). Please update the app.";
+  Document doc;
+  for (const auto& p : j.value("parameters", json::array())) {
+    auto err = doc.parameters().add(p.value("name", ""), p.value("expression", ""), p.value("comment", ""));
+    if (!err.empty()) return "Parameter '" + p.value("name", "") + "': " + err;
+  }
+  for (const auto& jf : j.value("features", json::array())) {
+    std::string err;
+    auto f = featureFromJson(jf, err);
+    if (!f) return err;
+    if (doc.feature(f->id())) return "Duplicate feature id '" + f->id() + "'";
+    doc.addFeature(std::move(f));
+  }
+  const int rb = j.value("rollback", -1);
+  doc.setRollbackIndex(rb >= 0 && rb < static_cast<int>(doc.features().size()) - 1 ? rb : -1);
+  if (readMeshes) {
+    for (const auto& jm : j.value("meshes", json::array())) {
+      MeshReference m;
+      std::string err;
+      if (!meshFromJson(jm, m, err)) return err;
+      doc.meshes().push_back(std::move(m));
+    }
+  }
+  out = std::move(doc);
+  return {};
+}
+
+} // namespace
+
+std::string toJsonText(const Document& doc, bool includeMeshes, const std::string& appVersion) {
+  return documentToJson(doc, includeMeshes, appVersion).dump(includeMeshes ? 1 : -1);
+}
+
+std::string fromJsonText(Document& doc, const std::string& text) {
+  try {
+    return documentFromJson(doc, json::parse(text), true);
+  } catch (const std::exception& e) {
+    return std::string("The project file is damaged: ") + e.what();
+  }
+}
+
+std::string saveProject(const Document& doc, const std::filesystem::path& path, const std::string& appVersion) {
+  namespace fs = std::filesystem;
+  const fs::path tmp = path.string() + ".saving";
+  {
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f) return "Cannot write " + tmp.string();
+    f << toJsonText(doc, true, appVersion);
+    f.flush();
+    if (!f) return "Writing " + tmp.string() + " failed (disk full?)";
+  }
+  std::error_code ec;
+  fs::rename(tmp, path, ec);
+  if (ec) {
+    fs::remove(tmp, ec);
+    return "Cannot replace " + path.string() + ": " + ec.message();
+  }
+  return {};
+}
+
+std::string loadProject(Document& doc, const std::filesystem::path& path) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return "Cannot open " + path.string();
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return fromJsonText(doc, ss.str());
+}
+
+// ---------------------------------------------------------------- undo
+DocumentSnapshot takeSnapshot(const Document& doc, std::string label) {
+  return {toJsonText(doc, false), doc.meshes(), std::move(label)};
+}
+
+std::string restoreSnapshot(Document& doc, const DocumentSnapshot& s) {
+  try {
+    Document tmp;
+    auto err = documentFromJson(tmp, json::parse(s.json), false);
+    if (!err.empty()) return err;
+    tmp.meshes() = s.meshes;
+    doc = std::move(tmp);
+    return {};
+  } catch (const std::exception& e) {
+    return e.what();
+  }
+}
+
+void UndoStack::record(const Document& before, std::string label) {
+  undo_.push_back(takeSnapshot(before, std::move(label)));
+  if (undo_.size() > limit_) undo_.erase(undo_.begin());
+  redo_.clear();
+}
+
+bool UndoStack::undo(Document& doc) {
+  if (undo_.empty()) return false;
+  DocumentSnapshot s = std::move(undo_.back());
+  undo_.pop_back();
+  redo_.push_back(takeSnapshot(doc, s.label));
+  return restoreSnapshot(doc, s).empty();
+}
+
+bool UndoStack::redo(Document& doc) {
+  if (redo_.empty()) return false;
+  DocumentSnapshot s = std::move(redo_.back());
+  redo_.pop_back();
+  undo_.push_back(takeSnapshot(doc, s.label));
+  return restoreSnapshot(doc, s).empty();
+}
+
+} // namespace hcad::doc

@@ -36,8 +36,10 @@ add_library(hcad_document STATIC
   document/Feature.cpp
   document/Features.cpp
   document/Document.cpp
+  document/Serialization.cpp
 )
 target_include_directories(hcad_document PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(hcad_document SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
 target_link_libraries(hcad_document PUBLIC hcad_kernel)
 
 if(HCAD_BUILD_APP)

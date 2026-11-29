@@ -1,6 +1,7 @@
 #include "document/Features.h"
 #include "kernel/Primitives.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -124,6 +125,205 @@ std::string ControlPointEditFeature::execute(const FeatureContext& ctx) {
   if (!r.ok()) return r.error;
   result.nurbs = def;
   result.body = r.face;
+  return {};
+}
+
+} // namespace hcad::doc
+
+namespace hcad::doc {
+
+// ---------------------------------------------------------------- Sketch
+const char* toString(SketchEntity::Kind k) {
+  switch (k) {
+  case SketchEntity::Kind::Rectangle: return "Rectangle";
+  case SketchEntity::Kind::Circle: return "Circle";
+  case SketchEntity::Kind::Polygon: return "Polygon";
+  }
+  return "Rectangle";
+}
+
+SketchFeature::SketchFeature(std::string id, kernel::SketchPlane p, std::string offset)
+  : Feature(std::move(id), "Sketch"), plane(p) {
+  addParam("Offset", "Plane offset", ParamKind::Length, std::move(offset));
+}
+
+std::string SketchFeature::summary() const {
+  return std::string("Sketch on ") + kernel::toString(plane) + ", " + std::to_string(entities_.size()) + " profile(s)";
+}
+
+std::string SketchFeature::freeName(char prefix) const {
+  for (int i = 1;; ++i) {
+    std::string n = std::string(1, prefix) + std::to_string(i);
+    bool used = false;
+    for (const auto& e : entities_) used = used || e.name == n;
+    if (!used) return n;
+  }
+}
+
+void SketchFeature::addEntityRaw(SketchEntity e) {
+  const std::string& n = e.name;
+  switch (e.kind) {
+  case SketchEntity::Kind::Rectangle:
+    addParam(n + ".X", n + " corner X", ParamKind::Length, "0 mm");
+    addParam(n + ".Y", n + " corner Y", ParamKind::Length, "0 mm");
+    addParam(n + ".W", n + " width", ParamKind::Length, "10 mm");
+    addParam(n + ".H", n + " height", ParamKind::Length, "10 mm");
+    break;
+  case SketchEntity::Kind::Circle:
+    addParam(n + ".X", n + " centre X", ParamKind::Length, "0 mm");
+    addParam(n + ".Y", n + " centre Y", ParamKind::Length, "0 mm");
+    addParam(n + ".D", n + " diameter", ParamKind::Length, "10 mm");
+    break;
+  case SketchEntity::Kind::Polygon:
+    for (int i = 1; i <= e.corners; ++i) {
+      addParam(n + ".X" + std::to_string(i), n + " corner " + std::to_string(i) + " X", ParamKind::Length, "0 mm");
+      addParam(n + ".Y" + std::to_string(i), n + " corner " + std::to_string(i) + " Y", ParamKind::Length, "0 mm");
+    }
+    break;
+  }
+  entities_.push_back(std::move(e));
+}
+
+std::string SketchFeature::addRectangle(std::string x, std::string y, std::string w, std::string h) {
+  const std::string n = freeName('R');
+  addEntityRaw({SketchEntity::Kind::Rectangle, n, 0});
+  param(n + ".X")->expression = std::move(x);
+  param(n + ".Y")->expression = std::move(y);
+  param(n + ".W")->expression = std::move(w);
+  param(n + ".H")->expression = std::move(h);
+  return n;
+}
+
+std::string SketchFeature::addCircle(std::string cx, std::string cy, std::string d) {
+  const std::string n = freeName('C');
+  addEntityRaw({SketchEntity::Kind::Circle, n, 0});
+  param(n + ".X")->expression = std::move(cx);
+  param(n + ".Y")->expression = std::move(cy);
+  param(n + ".D")->expression = std::move(d);
+  return n;
+}
+
+std::string SketchFeature::addPolygon(const std::vector<std::pair<std::string, std::string>>& corners) {
+  const std::string n = freeName('P');
+  addEntityRaw({SketchEntity::Kind::Polygon, n, static_cast<int>(corners.size())});
+  for (size_t i = 0; i < corners.size(); ++i) {
+    param(n + ".X" + std::to_string(i + 1))->expression = corners[i].first;
+    param(n + ".Y" + std::to_string(i + 1))->expression = corners[i].second;
+  }
+  return n;
+}
+
+bool SketchFeature::removeEntity(const std::string& name) {
+  auto it = std::find_if(entities_.begin(), entities_.end(), [&](const SketchEntity& e) { return e.name == name; });
+  if (it == entities_.end()) return false;
+  entities_.erase(it);
+  const std::string prefix = name + ".";
+  params_.erase(std::remove_if(params_.begin(), params_.end(),
+                               [&](const FeatureParam& p) { return p.key.rfind(prefix, 0) == 0; }),
+                params_.end());
+  return true;
+}
+
+std::vector<kernel::Profile2D> SketchFeature::profiles() const {
+  std::vector<kernel::Profile2D> out;
+  for (const auto& e : entities_) {
+    kernel::Profile2D p;
+    p.name = e.name;
+    const std::string& n = e.name;
+    switch (e.kind) {
+    case SketchEntity::Kind::Rectangle: {
+      const double x = value(n + ".X"), y = value(n + ".Y"), w = value(n + ".W"), h = value(n + ".H");
+      p.points = {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}};
+      break;
+    }
+    case SketchEntity::Kind::Circle:
+      p.kind = kernel::Profile2D::Kind::Circle;
+      p.center = gp_Pnt2d(value(n + ".X"), value(n + ".Y"));
+      p.radius = value(n + ".D") / 2;
+      break;
+    case SketchEntity::Kind::Polygon:
+      for (int i = 1; i <= e.corners; ++i)
+        p.points.emplace_back(value(n + ".X" + std::to_string(i)), value(n + ".Y" + std::to_string(i)));
+      break;
+    }
+    out.push_back(std::move(p));
+  }
+  return out;
+}
+
+std::string SketchFeature::execute(const FeatureContext&) {
+  if (entities_.empty()) return "The sketch has no closed profiles";
+  for (const auto& e : entities_)
+    if (e.kind == SketchEntity::Kind::Rectangle && (std::abs(value(e.name + ".W")) < 1e-6 || std::abs(value(e.name + ".H")) < 1e-6))
+      return "Rectangle " + e.name + " needs a non-zero width and height";
+  auto r = kernel::makeSketchFaces(plane, value("Offset"), profiles(), id());
+  if (!r.ok()) return r.error;
+  result.body = r.shape;
+  return {};
+}
+
+// ---------------------------------------------------------------- Extrude
+const char* toString(ExtrudeOperation op) {
+  switch (op) {
+  case ExtrudeOperation::NewBody: return "New Body";
+  case ExtrudeOperation::Join: return "Join";
+  case ExtrudeOperation::Cut: return "Cut";
+  case ExtrudeOperation::Intersect: return "Intersect";
+  }
+  return "New Body";
+}
+
+bool extrudeOperationFromString(const std::string& s, ExtrudeOperation& out) {
+  for (auto op : {ExtrudeOperation::NewBody, ExtrudeOperation::Join, ExtrudeOperation::Cut, ExtrudeOperation::Intersect})
+    if (s == toString(op)) { out = op; return true; }
+  return false;
+}
+
+ExtrudeFeature::ExtrudeFeature(std::string id, std::string sketchId, std::string distance, ExtrudeOperation op,
+                               std::string target)
+  : Feature(std::move(id), "Extrude"), operation(op), targetId(std::move(target)) {
+  setInputId(std::move(sketchId));
+  addParam("Distance", "Distance", ParamKind::Length, std::move(distance));
+}
+
+std::vector<std::string> ExtrudeFeature::dependencies() const {
+  auto d = Feature::dependencies();
+  if (operation != ExtrudeOperation::NewBody && !targetId.empty()) d.push_back(targetId);
+  return d;
+}
+
+std::string ExtrudeFeature::passThroughId() const {
+  return operation == ExtrudeOperation::NewBody ? std::string() : targetId;
+}
+
+std::string ExtrudeFeature::summary() const {
+  char b[160];
+  std::snprintf(b, sizeof b, "Extrude %.2f mm (%s%s%s)", value("Distance"), toString(operation),
+                operation == ExtrudeOperation::NewBody ? "" : " with ", targetId.c_str());
+  return b;
+}
+
+std::string ExtrudeFeature::execute(const FeatureContext& ctx) {
+  const Feature* f = ctx.findFeature(inputId());
+  const auto* sketch = dynamic_cast<const SketchFeature*>(f);
+  if (!sketch) return "Extrude needs a sketch as its input";
+  if (sketch->result.body.isNull()) return "Sketch '" + inputId() + "' has no profiles";
+  if (operation != ExtrudeOperation::NewBody && targetId.empty())
+    return std::string(toString(operation)) + " needs a target body";
+  auto tool = kernel::extrudeFaces(sketch->result.body, sketch->frame().Direction(), value("Distance"), id());
+  if (!tool.ok()) return tool.error;
+  if (operation == ExtrudeOperation::NewBody) {
+    result.body = tool.shape;
+    return {};
+  }
+  const Feature* target = ctx.findFeature(targetId);
+  if (!target || target->result.body.isNull()) return "Target body '" + targetId + "' is not available";
+  const auto op = operation == ExtrudeOperation::Join  ? kernel::BooleanOp::Join
+                  : operation == ExtrudeOperation::Cut ? kernel::BooleanOp::Cut
+                                                       : kernel::BooleanOp::Intersect;
+  auto r = kernel::combine(target->result.body, tool.shape, op);
+  if (!r.ok()) return r.error;
+  result.body = r.shape;
   return {};
 }
 

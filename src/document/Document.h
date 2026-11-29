@@ -16,7 +16,7 @@ struct MeshReference {
   std::string id;
   std::string sourcePath;
   std::string format;
-  mesh::TriMesh mesh;
+  std::shared_ptr<const mesh::TriMesh> mesh; // immutable, shared with undo snapshots
   mesh::MeshReport report;
   bool visible = true;
 };
@@ -39,6 +39,16 @@ public:
     features_.push_back(std::move(f));
     return raw;
   }
+  // Inserts a new feature at the rollback marker (or at the end when the
+  // marker is at the end) and moves the marker past it.
+  Feature* insertFeature(std::unique_ptr<Feature> f);
+  // Removes one feature. Features that depended on it are kept and will show
+  // an error on the next recompute - they are never deleted automatically.
+  bool removeFeature(const std::string& id);
+  // Removes every feature after the rollback marker; returns how many.
+  int deleteAfterMarker();
+  int indexOf(const std::string& id) const;
+  void clear();
   std::string nextId(const std::string& prefix) const;
 
   const std::vector<std::unique_ptr<Feature>>& features() const { return features_; }
