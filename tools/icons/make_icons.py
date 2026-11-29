@@ -166,6 +166,7 @@ ICONS = {
         p("M15.5 7L14.5 17.5M9.5 11.5L20.5 13M10 6L20 18M15.5 7L20.5 13M9.5 11.5L14.5 17.5", THIN) +
         p("M2 12h5M4.5 9.5L7 12l-2.5 2.5"),
     "file-import-step": Block(15, 4.5, 6, 3.5, 7).outline() + p("M2 12h5M4.5 9.5L7 12l-2.5 2.5"),
+    "insert-image": p("M3 5h18v14H3Z") + p("M3 16l5-5 4 4 3-3 6 6") + p("M16 9.5a1.5 1.5 0 1 0 0.01 0", THIN),
     "file-export": Block(9, 4.5, 6, 3.5, 7).outline() + p("M16 12h6M19.5 9.5L22 12l-2.5 2.5"),
     "file-preferences": gear(),
     "file-quit": p("M13 4H5v16h8") + p("M10 12h11M18 9l3 3-3 3"),
@@ -190,6 +191,8 @@ ICONS = {
     "sketch-line": p("M5 19L19 5") + handle(5, 19) + handle(19, 5),
     "sketch-rectangle": rect(5, 7, 14, 10) + handle(5, 7) + handle(19, 17),
     "sketch-circle": circle(12, 12, 7.5) + circle(12, 12, 1.3, SOLID),
+    "sketch-polygon": p("M12 4L20 9.5L17 19H7L4 9.5Z") + handle(12, 4) + handle(20, 9.5) + handle(17, 19) + handle(7, 19) + handle(4, 9.5),
+    "sketch-construction": p("M4 20L20 4", DASH) + handle(4, 20) + handle(20, 4) + circle(12, 12, 5, DASH),
     "sketch-arc": p("M4 17a8 8 0 0 1 16 0") + handle(4, 17) + handle(12, 9) + handle(20, 17),
     "sketch-spline": p("M3 19C8 19 8 12 12 12S16 5 21 5") + handle(3, 19) + handle(12, 12) + handle(21, 5),
     "sketch-point": p("M12 5v14M5 12h14", THIN) + circle(12, 12, 2.2, SOLID),
@@ -206,6 +209,8 @@ ICONS = {
     "constraint-perpendicular": p("M5 4v15h15") + p("M5 14.5h4.5V19"),
     "constraint-tangent": circle(10, 13.5, 6.5) + p("M2 7h20") + circle(10, 7, 1.8, SOLID),
     "constraint-equal": p("M4 8h16M4 16h16") + p("M11 10.5l2-5M11 18.5l2-5"),
+    "constraint-midpoint": p("M3 17L21 7") + p("M12 7v10", THIN) + circle(12, 12, 2.3, SOLID),
+    "constraint-concentric": circle(12, 12, 8) + circle(12, 12, 4) + circle(12, 12, 1.2, SOLID),
     "constraint-fix": rect(5.5, 11, 13, 9.5, 1.5) + p("M8.5 11V8a3.5 3.5 0 0 1 7 0v3") + p("M12 14.5v2.5"),
     # ------------------------------------------------------ Solid features
     "feature-extrude": p("M4 18l8-4 8 4-8 4Z", FILL) + p("M4 18l8-4 8 4-8 4Z") +

@@ -8,6 +8,8 @@
 #include <Prs3d_LineAspect.hxx>
 #include <TopoDS_Compound.hxx>
 #include <gp_Circ.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_TrimmedCurve.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -46,10 +48,14 @@ void SketchMode::end() {
 }
 
 void SketchMode::setTool(Tool t) {
+  const bool changedTool = t != tool_;
   tool_ = t;
   points_.clear();
+  refs_.clear();
+  chainLines_ = 0;
   updatePreview();
   emit statusText(hint());
+  if (changedTool) emit toolChanged(t);
 }
 
 QString SketchMode::hint() const {
@@ -58,16 +64,33 @@ QString SketchMode::hint() const {
   case Tool::Circle: return points_.empty() ? "Circle: click the centre" : "Circle: click a point on the circle (Esc cancels)";
   case Tool::Polygon:
     return points_.size() < 3 ? "Polygon: click the corners" : "Polygon: click the first corner or press Enter to close it";
+  case Tool::Line:
+    return points_.empty() ? "Line: click the start point (clicks near an existing point join it)"
+                           : "Line: click the next point; click the first point to close, Esc to stop";
+  case Tool::Arc:
+    return points_.empty() ? "Arc: click the start point" : points_.size() == 1 ? "Arc: click the end point" : "Arc: click a point on the arc";
   case Tool::None: break;
   }
-  return "Sketch: choose Rectangle (R), Circle (C) or Polygon (L). Ctrl+Enter finishes the sketch.";
+  return "Select: click shapes, points or lines (Shift adds), drag to move, click a dimension to type it, Delete removes. "
+         "L / A / R / C draw, D dimensions, H / V / T / = constrain, Ctrl+Enter finishes.";
 }
 
-bool SketchMode::toSketch(const QPoint& px, Qt::KeyboardModifiers mods, gp_Pnt2d& out) const {
+bool SketchMode::toSketch(const QPoint& px, Qt::KeyboardModifiers mods, gp_Pnt2d& out, std::string* ref) const {
   gp_Pnt p;
   if (!view_->planePoint(px, gp_Pln(frame_), p)) return false;
   double u, v;
   ElSLib::Parameters(gp_Pln(frame_), p, u, v);
+  if (ref) ref->clear();
+  if (pointSnap_ && view_->isReady()) {
+    const double tol = std::max(view_->view()->Convert(static_cast<int>(8 * view_->pixelRatio())), 1e-6);
+    gp_Pnt2d snapped;
+    std::string r;
+    if (pointSnap_(gp_Pnt2d(u, v), tol, snapped, r)) {
+      out = snapped;
+      if (ref) *ref = r;
+      return true;
+    }
+  }
   if (!(mods & Qt::ControlModifier) && snapStep_ > 0) {
     u = std::round(u / snapStep_) * snapStep_;
     v = std::round(v / snapStep_) * snapStep_;
@@ -78,7 +101,7 @@ bool SketchMode::toSketch(const QPoint& px, Qt::KeyboardModifiers mods, gp_Pnt2d
 
 void SketchMode::toolHover(const QPoint& px, Qt::KeyboardModifiers mods) {
   gp_Pnt2d p;
-  if (!active_ || !toSketch(px, mods, p)) return;
+  if (!active_ || !toSketch(px, mods, p, &cursorRef_)) return;
   cursor_ = p;
   hasCursor_ = true;
   emit cursorMoved(p.X(), p.Y());
@@ -88,20 +111,27 @@ void SketchMode::toolHover(const QPoint& px, Qt::KeyboardModifiers mods) {
 
 void SketchMode::toolClick(const QPoint& px, Qt::KeyboardModifiers mods) {
   gp_Pnt2d p;
-  if (!active_ || tool_ == Tool::None || !toSketch(px, mods, p)) return;
+  if (active_ && tool_ == Tool::None) {
+    emit emptyClick();
+    return;
+  }
+  std::string ref;
+  if (!active_ || !toSketch(px, mods, p, &ref)) return;
   bool nearFirst = false;
-  if (tool_ == Tool::Polygon && points_.size() >= 3) {
+  if ((tool_ == Tool::Polygon && points_.size() >= 3) || (tool_ == Tool::Line && chainLines_ >= 2 && !points_.empty())) {
     const gp_Pln pln(frame_);
     const gp_Pnt a = ElSLib::Value(points_.front().X(), points_.front().Y(), pln);
     const QPoint first = view_->project(a.X(), a.Y(), a.Z());
     nearFirst = (first - px).manhattanLength() <= static_cast<int>(10 * view_->pixelRatio());
   }
-  addPoint(p, nearFirst);
+  addPoint(p, nearFirst, ref);
 }
 
 void SketchMode::clickAt(double u, double v) { addPoint(gp_Pnt2d(u, v), false); }
 
-void SketchMode::addPoint(const gp_Pnt2d& p, bool nearFirst) {
+void SketchMode::clickAtRef(double u, double v, const std::string& ref) { addPoint(gp_Pnt2d(u, v), false, ref); }
+
+void SketchMode::addPoint(const gp_Pnt2d& p, bool nearFirst, const std::string& ref) {
   cursor_ = p;
   hasCursor_ = true;
   switch (tool_) {
@@ -129,6 +159,69 @@ void SketchMode::addPoint(const gp_Pnt2d& p, bool nearFirst) {
     if (!points_.empty() && p.Distance(points_.back()) < 1e-9) return;
     points_.push_back(p);
     break;
+  case Tool::Line: {
+    if (points_.empty()) {
+      points_.push_back(p);
+      refs_ = {ref};
+      chainLines_ = 0;
+      break;
+    }
+    // points_ = {chain start, previous point}
+    const gp_Pnt2d a = points_.back();
+    if (p.Distance(a) < 1e-9) return;
+    const bool closes = chainLines_ >= 2 && (nearFirst || p.Distance(points_.front()) < 1e-9 ||
+                                             (!ref.empty() && !refs_.empty() && ref == refs_.front()));
+    const bool continues = chainLines_ > 0;
+    const QString startRef = continues ? QString() : QString::fromStdString(refs_.front());
+    emit lineDrawn(a, closes ? points_.front() : p, startRef, closes ? QString() : QString::fromStdString(ref), continues, closes);
+    ++chainLines_;
+    if (closes || (!ref.empty() && continues)) {
+      // Closed, or joined an existing point: the chain is done.
+      points_.clear();
+      refs_.clear();
+      chainLines_ = 0;
+    } else {
+      if (points_.size() == 1) points_.push_back(p);
+      else points_.back() = p;
+    }
+    break;
+  }
+  case Tool::Arc: {
+    if (points_.size() < 2) {
+      if (!points_.empty() && p.Distance(points_.back()) < 1e-9) return;
+      points_.push_back(p);
+      refs_.push_back(ref);
+      break;
+    }
+    // Circle through start, end and the third point.
+    const gp_Pnt2d &s = points_[0], &e = points_[1];
+    const double ax = s.X(), ay = s.Y(), bx = e.X(), by = e.Y(), cx = p.X(), cy = p.Y();
+    const double d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+    if (std::abs(d) < 1e-9) {
+      emit statusText("Arc: the three points lie on a line; click a point off the line");
+      return;
+    }
+    const double ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay) + (cx * cx + cy * cy) * (ay - by)) / d;
+    const double uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx) + (cx * cx + cy * cy) * (bx - ax)) / d;
+    const gp_Pnt2d c(ux, uy);
+    const double r = c.Distance(s);
+    auto ang = [&](const gp_Pnt2d& q) { return std::atan2(q.Y() - c.Y(), q.X() - c.X()) * 180 / M_PI; };
+    double a1 = ang(s), a2 = ang(e), am = ang(p);
+    auto ccwBetween = [](double from, double to, double x) {
+      auto norm = [](double v) { while (v < 0) v += 360; while (v >= 360) v -= 360; return v; };
+      return norm(x - from) < norm(to - from);
+    };
+    QString r1 = QString::fromStdString(refs_[0]), r2 = QString::fromStdString(refs_[1]);
+    if (!ccwBetween(a1, a2, am)) {
+      std::swap(a1, a2);
+      std::swap(r1, r2);
+    }
+    while (a2 <= a1) a2 += 360;
+    points_.clear();
+    refs_.clear();
+    emit arcDrawn(c, r, a1, a2, r1, r2);
+    break;
+  }
   case Tool::None:
     return;
   }
@@ -149,6 +242,8 @@ bool SketchMode::closePolygon() {
 bool SketchMode::cancelCurrent() {
   if (points_.empty()) return false;
   points_.clear();
+  refs_.clear();
+  chainLines_ = 0;
   updatePreview();
   emit statusText(hint());
   return true;
@@ -156,11 +251,16 @@ bool SketchMode::cancelCurrent() {
 
 bool SketchMode::toolKey(int key) {
   if (!active_) return false;
+  if (tool_ == Tool::None && selectKeys_ && selectKeys_(key)) return true;
   if (key == Qt::Key_Escape) {
-    if (!cancelCurrent()) emit finishRequested();
+    // Esc drops the shape in progress, then the drawing tool, then finishes.
+    if (cancelCurrent()) return true;
+    if (tool_ != Tool::None) setTool(Tool::None);
+    else emit finishRequested();
     return true;
   }
   if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+    if (tool_ == Tool::Line && cancelCurrent()) return true; // ends the line chain
     if (!closePolygon()) emit finishRequested();
     return true;
   }
@@ -236,6 +336,24 @@ void SketchMode::updatePreview() {
       const double r = a.Distance(c);
       if (r < 1e-9) return;
       shape = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(P(a.X(), a.Y()), frame_.Direction(), frame_.XDirection()), r)).Edge();
+    } else if (tool_ == Tool::Line) {
+      const gp_Pnt2d& b = points_.back();
+      if (c.Distance(b) < 1e-9) return;
+      shape = BRepBuilderAPI_MakeEdge(P(b.X(), b.Y()), P(c.X(), c.Y())).Edge();
+    } else if (tool_ == Tool::Arc) {
+      if (points_.size() == 1) {
+        if (c.Distance(a) < 1e-9) return;
+        shape = BRepBuilderAPI_MakeEdge(P(a.X(), a.Y()), P(c.X(), c.Y())).Edge();
+      } else {
+        const gp_Pnt2d& e = points_[1];
+        Handle(Geom_TrimmedCurve) arc;
+        try {
+          arc = GC_MakeArcOfCircle(P(a.X(), a.Y()), P(c.X(), c.Y()), P(e.X(), e.Y())).Value();
+        } catch (...) {
+        }
+        if (arc.IsNull()) shape = BRepBuilderAPI_MakeEdge(P(a.X(), a.Y()), P(e.X(), e.Y())).Edge();
+        else shape = BRepBuilderAPI_MakeEdge(arc).Edge();
+      }
     } else if (tool_ == Tool::Polygon) {
       BRepBuilderAPI_MakePolygon mp;
       for (const auto& p : points_) mp.Add(P(p.X(), p.Y()));

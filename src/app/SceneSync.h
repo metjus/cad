@@ -1,4 +1,6 @@
 #pragma once
+#include <Graphic3d_ClipPlane.hxx>
+#include <Image_PixMap.hxx>
 #include "document/Document.h"
 
 #include <AIS_InteractiveObject.hxx>
@@ -42,12 +44,18 @@ public:
   void setMeshTransparent(bool on) { meshTransparent_ = on; }
   bool meshTransparent() const { return meshTransparent_; }
 
+  // Section view: clips bodies and meshes (not sketches or helpers).
+  void setClipPlane(const Handle(Graphic3d_ClipPlane)& p) { clip_ = p; }
+
 private:
   OcctViewWidget* view_;
   std::map<const AIS_InteractiveObject*, std::string> owners_;
   std::map<std::string, Handle(AIS_Shape)> bodies_;
   bool meshTransparent_ = false;
   std::string activeSketch_;
+  Handle(Graphic3d_ClipPlane) clip_;
+  Handle(Image_PixMap) pixmapFor(const doc::ReferenceImage& im);
+  std::map<const void*, std::pair<std::shared_ptr<const std::vector<unsigned char>>, Handle(Image_PixMap)>> pixmaps_;
 };
 
 } // namespace hcad::app

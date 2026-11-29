@@ -210,3 +210,77 @@ TEST(DocumentIO, SketchOnFaceAndPressPull) {
   ASSERT_EQ(d.recompute().failed, 0);
   EXPECT_NEAR(volume(d.feature("Extrude3")), 100 * 50 * 10 - hole - 100 * 10 * 5, 1e-3);
 }
+
+TEST(DocumentIO, ExtrudeDirectionsAndRevolveRoundTrip) {
+  Document d;
+  auto* s = d.addFeature(std::make_unique<SketchFeature>("Sketch1", kernel::SketchPlane::XY));
+  s->addRectangle("10 mm", "0 mm", "10 mm", "5 mm");
+  auto* x = d.addFeature(std::make_unique<ExtrudeFeature>("Extrude1", "Sketch1", "4 mm"));
+  x->setExtent(ExtrudeExtent::Symmetric);
+  ASSERT_EQ(d.recompute().failed, 0);
+  EXPECT_NEAR(volume(d.feature("Extrude1")), 50 * 8, 1e-6);
+  EXPECT_EQ(x->param("Distance2"), nullptr);
+  x->setExtent(ExtrudeExtent::TwoSides, "6 mm");
+  ASSERT_NE(x->param("Distance2"), nullptr);
+  ASSERT_EQ(d.recompute().failed, 0);
+  EXPECT_NEAR(volume(d.feature("Extrude1")), 50 * 10, 1e-6);
+  x->param("Distance2")->expression = "-4 mm"; // both distances cancel out
+  EXPECT_EQ(d.recompute().failed, 1);
+  x->param("Distance2")->expression = "6 mm";
+
+  auto* s2 = d.addFeature(std::make_unique<SketchFeature>("Sketch2", kernel::SketchPlane::XZ));
+  s2->addRectangle("30 mm", "0 mm", "5 mm", "10 mm");
+  d.addFeature(std::make_unique<RevolveFeature>("Revolve1", "Sketch2", RevolveAxis::SketchV, "180 deg"));
+  auto rep = d.recompute();
+  ASSERT_EQ(rep.failed, 0) << (rep.messages.empty() ? "" : rep.messages.front());
+  EXPECT_NEAR(volume(d.feature("Revolve1")), M_PI * (35 * 35 - 30 * 30) * 10 / 2, 1e-3);
+
+  const std::string text = toJsonText(d, true);
+  Document e;
+  ASSERT_EQ(fromJsonText(e, text), "");
+  ASSERT_EQ(e.recompute().failed, 0);
+  auto* ex = static_cast<ExtrudeFeature*>(e.feature("Extrude1"));
+  EXPECT_EQ(ex->extent(), ExtrudeExtent::TwoSides);
+  EXPECT_EQ(ex->param("Distance2")->expression, "6 mm");
+  auto* rv = static_cast<RevolveFeature*>(e.feature("Revolve1"));
+  EXPECT_EQ(rv->axis, RevolveAxis::SketchV);
+  EXPECT_EQ(rv->param("Angle")->expression, "180 deg");
+  EXPECT_NEAR(volume(e.feature("Revolve1")), volume(d.feature("Revolve1")), 1e-6);
+}
+
+TEST(DocumentIO, ReferenceImagesRoundTripAndCalibrate) {
+  Document d;
+  ReferenceImage im;
+  im.id = d.nextImageId();
+  im.name = "plan.png";
+  im.data = std::make_shared<std::vector<unsigned char>>(std::vector<unsigned char>{0x89, 'P', 'N', 'G', 1, 2, 3});
+  im.pixelWidth = 400;
+  im.pixelHeight = 200;
+  im.plane = kernel::SketchPlane::XZ;
+  im.width = 100;
+  d.images().push_back(im);
+  EXPECT_EQ(d.nextImageId(), "Image2");
+  ReferenceImage* p = d.image("Image1");
+  ASSERT_NE(p, nullptr);
+  EXPECT_DOUBLE_EQ(p->height(), 50);
+  // Two points 20 mm apart on the picture are really 50 mm apart.
+  EXPECT_EQ(p->calibrate(10, 0, 30, 0, 50), "");
+  EXPECT_DOUBLE_EQ(p->width, 250);
+  EXPECT_DOUBLE_EQ(p->centerU, 10 + (0 - 10) * 2.5);
+  EXPECT_NE(p->calibrate(1, 1, 1, 1, 5), "");
+  EXPECT_NE(p->calibrate(0, 0, 1, 0, 0), "");
+
+  UndoStack undo;
+  undo.record(d, "Opacity");
+  d.image("Image1")->opacity = 0.9;
+  ASSERT_TRUE(undo.undo(d));
+  EXPECT_DOUBLE_EQ(d.image("Image1")->opacity, 0.5);
+
+  const std::string text = toJsonText(d, true);
+  Document e;
+  ASSERT_EQ(fromJsonText(e, text), "");
+  ASSERT_EQ(e.images().size(), 1u);
+  EXPECT_EQ(e.images()[0].plane, kernel::SketchPlane::XZ);
+  EXPECT_DOUBLE_EQ(e.images()[0].width, 250);
+  EXPECT_EQ(*e.images()[0].data, *d.images()[0].data);
+}

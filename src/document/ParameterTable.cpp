@@ -24,6 +24,20 @@ bool ParameterTable::remove(const std::string& name) {
   return false;
 }
 
+bool ParameterTable::setComment(const std::string& name, const std::string& comment) {
+  for (auto& p : params_) if (p.name == name) { p.comment = comment; return true; }
+  return false;
+}
+
+std::string ParameterTable::rename(const std::string& from, const std::string& to) {
+  if (!find(from)) return "Parameter '" + from + "' does not exist";
+  if (from == to) return {};
+  if (!isValidIdentifier(to)) return "'" + to + "' is not a valid parameter name";
+  if (find(to)) return "Parameter '" + to + "' already exists";
+  for (auto& p : params_) if (p.name == from) p.name = to;
+  return {};
+}
+
 const Parameter* ParameterTable::find(const std::string& name) const {
   for (const auto& p : params_) if (p.name == name) return &p;
   return nullptr;

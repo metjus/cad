@@ -1,4 +1,8 @@
 #include "document/Document.h"
+#include "document/Serialization.h"
+#include <cstdio>
+#include <functional>
+#include <cmath>
 #include "core/Expression.h"
 #include "document/Features.h"
 #include "mesh/MeshIO.h"
@@ -86,7 +90,11 @@ RecomputeReport Document::recompute() {
   for (size_t i = 0; i < features_.size(); ++i) {
     Feature& f = *features_[i];
     const auto ft0 = clock::now();
+    FeatureResult previous = std::move(f.result);
+    const FeatureStatus previousStatus = f.status;
+    const std::string previousKey = std::move(f.cacheKey);
     f.result.clear();
+    f.cacheKey.clear();
     f.error.clear();
 
     if (rollback_ >= 0 && static_cast<int>(i) > rollback_) { f.status = FeatureStatus::RolledBack; continue; }
@@ -112,7 +120,10 @@ RecomputeReport Document::recompute() {
       // A suppressed feature passes its input through unchanged.
       const std::string through = f.passThroughId();
       const Feature* in = through.empty() ? nullptr : feature(through);
-      if (in && indexOf(through) < static_cast<int>(i)) f.result = in->result;
+      if (in && indexOf(through) < static_cast<int>(i)) {
+        f.result = in->result;
+        f.cacheKey = "suppressed:" + in->cacheKey; // dependents follow what passes through
+      }
       f.status = FeatureStatus::Suppressed;
       continue;
     }
@@ -124,10 +135,32 @@ RecomputeReport Document::recompute() {
       if (r.ok()) p.value = *r.value;
       else if (paramError.empty()) paramError = p.label + ": " + r.error;
     }
+    // Partial recompute: same definition, values and upstream results as
+    // last time -> keep the result.
+    std::string key;
+    if (paramError.empty()) {
+      key = featureFingerprint(f);
+      char buf[40];
+      for (const auto& p : f.params()) {
+        std::snprintf(buf, sizeof buf, "|%.17g", p.value);
+        key += buf;
+      }
+      key += "|" + f.cacheExtra();
+      for (const auto& dep : f.dependencies())
+        if (const Feature* d = feature(dep)) key += "|" + dep + "#" + std::to_string(std::hash<std::string>{}(d->cacheKey));
+      if (incremental_ && previousStatus == FeatureStatus::Ok && key == previousKey) {
+        f.result = std::move(previous);
+        f.status = FeatureStatus::Ok;
+        f.cacheKey = key;
+        ++rep.reused;
+        continue;
+      }
+    }
     std::string err = paramError.empty() ? f.execute(ctx) : paramError;
     f.lastComputeMs = std::chrono::duration<double, std::milli>(clock::now() - ft0).count();
     if (err.empty()) {
       f.status = FeatureStatus::Ok;
+      f.cacheKey = key;
       ++rep.computed;
     } else {
       f.status = FeatureStatus::Error;
@@ -139,6 +172,37 @@ RecomputeReport Document::recompute() {
   }
   rep.totalMs = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
   return rep;
+}
+
+std::vector<std::string> Document::parameterUsers(const std::string& name) const {
+  std::vector<std::string> out;
+  for (const auto& p : params_.parameters())
+    if (p.name != name && referencedIdentifiers(p.expression).count(name)) out.push_back(p.name);
+  for (const auto& f : features_)
+    for (const auto& p : f->params())
+      if (referencedIdentifiers(p.expression).count(name)) out.push_back(f->id() + "." + p.key);
+  return out;
+}
+
+std::string Document::renameParameter(const std::string& from, const std::string& to) {
+  if (auto err = params_.rename(from, to); !err.empty()) return err;
+  for (const auto& p : params_.parameters()) params_.setExpression(p.name, renameIdentifier(p.expression, from, to));
+  for (auto& f : features_)
+    for (auto& p : f->params()) p.expression = renameIdentifier(p.expression, from, to);
+  return {};
+}
+
+std::string Document::removeParameter(const std::string& name) {
+  if (!params_.find(name)) return "Parameter '" + name + "' does not exist";
+  const auto users = parameterUsers(name);
+  if (!users.empty()) {
+    std::string list;
+    for (size_t i = 0; i < users.size() && i < 5; ++i) list += (i ? ", " : "") + users[i];
+    if (users.size() > 5) list += ", ...";
+    return "'" + name + "' is still used by " + list;
+  }
+  params_.remove(name);
+  return {};
 }
 
 std::vector<const Feature*> Document::tipFeatures() const {
@@ -184,6 +248,32 @@ void buildDemoDocument(Document& doc) {
   (void)surf;
   doc.addFeature(std::make_unique<ControlPointEditFeature>("CPEdit1", "Surface1", 2, 1, "0", "0", "15 mm"));
   doc.addFeature(std::make_unique<ControlPointEditFeature>("CPEdit2", "CPEdit1", 2, 2, "0", "0", "15 mm"));
+}
+
+std::string ReferenceImage::calibrate(double au, double av, double bu, double bv, double realMm) {
+  const double d = std::hypot(bu - au, bv - av);
+  if (d < 1e-6) return "Pick two different points";
+  if (!(realMm > 0)) return "The real distance must be bigger than 0";
+  const double k = realMm / d;
+  centerU = au + (centerU - au) * k;
+  centerV = av + (centerV - av) * k;
+  width *= k;
+  return {};
+}
+
+ReferenceImage* Document::image(const std::string& id) {
+  for (auto& im : images_)
+    if (im.id == id) return &im;
+  return nullptr;
+}
+
+std::string Document::nextImageId() const {
+  for (int i = 1;; ++i) {
+    const std::string id = "Image" + std::to_string(i);
+    bool used = false;
+    for (const auto& im : images_) used = used || im.id == id;
+    if (!used) return id;
+  }
 }
 
 } // namespace hcad::doc

@@ -5,6 +5,7 @@
 #include "app/Logging.h"
 #include "app/PreferencesDialog.h"
 #include "app/SketchMode.h"
+#include "app/SketchEditor.h"
 #include "app/DragHandle.h"
 #include "app/TimelineWidget.h"
 #include "app/UpdateDialog.h"
@@ -56,6 +57,9 @@
 #include <QVBoxLayout>
 
 namespace hcad::app {
+
+// Bumped when toolbars change, so an older saved layout is not restored.
+constexpr int kUiStateVersion = 5;
 
 namespace {
 QIcon statusDot(const QColor& c) {
@@ -113,11 +117,11 @@ MainWindow::MainWindow(const Preferences& prefs) : prefs_(prefs) {
 
   QSettings s;
   restoreGeometry(s.value("ui/geometry").toByteArray());
-  restoreState(s.value("ui/state").toByteArray());
+  restoreState(s.value("ui/state").toByteArray(), kUiStateVersion);
   connect(qApp, &QApplication::aboutToQuit, this, [this] {
     QSettings st;
     st.setValue("ui/geometry", saveGeometry());
-    st.setValue("ui/state", saveState());
+    st.setValue("ui/state", saveState(kUiStateVersion));
   });
 
   if (UpdateService::velopackEnabled()) {
@@ -145,7 +149,11 @@ MainWindow::MainWindow(const Preferences& prefs) : prefs_(prefs) {
 MainWindow::~MainWindow() {
   // Docks are hidden while the window is torn down; their visibility signal
   // must not reach commands whose state lambdas read the (destroyed) document.
-  for (auto* d : {browserDock_, propsDock_, timelineDock_}) disconnect(d, nullptr, commands_, nullptr);
+  for (auto* d : {browserDock_, propsDock_, timelineDock_, measureDock_, sectionDock_})
+    if (d) disconnect(d, nullptr, commands_, nullptr);
+  if (measureDock_) disconnect(measureDock_, nullptr, this, nullptr);
+  if (sectionDock_) disconnect(sectionDock_, nullptr, this, nullptr);
+  destroyCalibrationTool();
   if (sketch_) view_->setTool(nullptr);
 }
 
@@ -241,6 +249,7 @@ void MainWindow::buildUi() {
     const QString id = item->data(0, Qt::UserRole).toString();
     const QString kind = item->data(0, Qt::UserRole + 1).toString();
     if (kind == "mesh") showMesh(id.toStdString());
+    else if (kind == "image") showImage(id.toStdString());
     else if (!id.isEmpty()) showFeature(id.toStdString());
   });
 
@@ -269,22 +278,38 @@ void MainWindow::buildUi() {
   ml->addWidget(meshInfo_);
   pv->addWidget(meshBox_);
   meshBox_->hide();
+  buildImageBox(pv);
 
   auto* paramBox = new QGroupBox("Parameters");
   auto* pl = new QVBoxLayout(paramBox);
-  paramTable_ = new QTableWidget(0, 3);
-  paramTable_->setHorizontalHeaderLabels({"Name", "Expression", "Value"});
+  paramTable_ = new QTableWidget(0, 5);
+  paramTable_->setObjectName("parameterTable");
+  paramTable_->setHorizontalHeaderLabels({"Name", "Expression", "Value", "Comment", "Used by"});
   paramTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   paramTable_->verticalHeader()->hide();
   paramTable_->setMinimumHeight(170);
   pl->addWidget(paramTable_);
-  auto* hint = new QLabel("Edit an expression, e.g. <i>Width * 0.5</i> or <i>2 in</i>, then press Enter.");
+  {
+    auto* row = new QHBoxLayout;
+    auto* addBtn = new QPushButton(Icons::get("file-new"), "Add");
+    addBtn->setToolTip("Add a named parameter");
+    auto* delBtn = new QPushButton(Icons::get("edit-delete"), "Delete");
+    delBtn->setToolTip("Delete the selected parameter (only when nothing uses it)");
+    connect(addBtn, &QPushButton::clicked, this, [this] { addParameterRow(); });
+    connect(delBtn, &QPushButton::clicked, this, [this] { removeSelectedParameter(); });
+    row->addWidget(addBtn);
+    row->addWidget(delBtn);
+    row->addStretch();
+    pl->addLayout(row);
+  }
+  auto* hint = new QLabel("Edit a name (expressions that use it follow), an expression, e.g. <i>Width * 0.5</i> or <i>2 in</i>, "
+                          "or a comment, then press Enter.");
   hint->setObjectName("hint");
   hint->setWordWrap(true);
   pl->addWidget(hint);
   pv->addWidget(paramBox);
   pv->addStretch();
-  connect(paramTable_, &QTableWidget::cellChanged, this, &MainWindow::onParameterEdited);
+  connect(paramTable_, &QTableWidget::cellChanged, this, &MainWindow::onParameterCellChanged);
 
   auto* scroll = new QScrollArea;
   scroll->setWidget(props);
@@ -308,6 +333,7 @@ void MainWindow::buildUi() {
   timelineDock_->setWidget(tlScroll);
   timelineDock_->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
   addDockWidget(Qt::BottomDockWidgetArea, timelineDock_);
+  buildInspectDocks();
   connect(timeline_, &TimelineWidget::stepClicked, this, [this](const QString& id) { showFeature(id.toStdString()); });
   connect(timeline_, &TimelineWidget::stepDoubleClicked, this, [this](const QString& id) {
     const std::string fid = id.toStdString();
@@ -335,6 +361,34 @@ void MainWindow::buildUi() {
     coordLabel_->setText(QString("Sketch  U %1  V %2").arg(fmtLength(u), fmtLength(v)));
   });
   connect(sketch_, &SketchMode::finishRequested, this, &MainWindow::finishSketch);
+  sketchEdit_ = new SketchEditor(view_, sketch_);
+  sketchEdit_->setSketchSource([this] { return dynamic_cast<doc::SketchFeature*>(doc_.feature(sketchId_)); });
+  sketchEdit_->setFormatter([this](double v) { return fmtLength(v); });
+  connect(sketchEdit_, &SketchEditor::aboutToChange, this, [this](const QString& what) { beginChange(what); });
+  connect(sketchEdit_, &SketchEditor::changed, this, [this] { recomputeAndRefresh(); });
+  connect(sketchEdit_, &SketchEditor::changeCancelled, this, [this] {
+    undo_.dropLast();
+    updateTitle();
+    commands_->refreshStates();
+  });
+  connect(sketchEdit_, &SketchEditor::statusText, this, [this](const QString& t) { statusBar()->showMessage(t, 8000); });
+  connect(sketch_, &SketchMode::toolChanged, this, [this](SketchMode::Tool t) {
+    sketchEdit_->setEnabled(inSketch() && t == SketchMode::Tool::None);
+    commands_->refreshStates();
+  });
+  connect(sketch_, &SketchMode::emptyClick, this, [this] { sketchEdit_->select({}); });
+  sketch_->setSelectKeys([this](int k) { return sketchEdit_->key(k); });
+  setupSketchDrawing();
+  // Double-click on a sketch in the model opens it for editing.
+  connect(view_, &OcctViewWidget::doubleClicked, this, [this](const QPoint&) {
+    if (inSketch()) return;
+    for (const auto& r : selection_)
+      if (dynamic_cast<doc::SketchFeature*>(doc_.feature(r.featureId))) {
+        const std::string id = r.featureId;
+        QMetaObject::invokeMethod(this, [this, id] { editSketch(id); }, Qt::QueuedConnection);
+        return;
+      }
+  });
   auto num = [](double v) { return QString::number(v, 'g', 12).toStdString() + " mm"; };
   connect(sketch_, &SketchMode::rectangleDrawn, this, [this, num](double x, double y, double w, double h) {
     auto* s = dynamic_cast<doc::SketchFeature*>(doc_.feature(sketchId_));
@@ -398,6 +452,19 @@ void MainWindow::registerCommands() {
          QKeySequence("Ctrl+E"), "file-example", false, [this] { openExampleProject(); }});
   c.add({"file.importMesh", "Import Mesh Reference…", "Import an STL or OBJ scan as reference data (kept separate from CAD geometry)", "File",
          QKeySequence("Ctrl+I"), "file-import-mesh", false, [this] { importMeshDialog(); }});
+  CommandDef img{"file.insertImage", "Insert Reference Picture…",
+                 "Put a picture (PNG/JPEG) on a plane to trace over; set its opacity and calibrate its real size", "File", {},
+                 "insert-image", false, [this] { importImageDialog(); }};
+  img.enabled = [this] { return !inSketch(); };
+  c.add(std::move(img));
+  CommandDef exStl{"file.exportStl", "Export STL…", "Write the selected bodies (or all bodies) as an STL mesh for 3D printing", "File",
+                   QKeySequence("Ctrl+Shift+E"), "file-export", false, [this] { exportDialog(ExportFormat::Stl); }};
+  exStl.enabled = [this] { return !inSketch() && !exportBodyIds().empty(); };
+  c.add(std::move(exStl));
+  CommandDef exStep{"file.exportStep", "Export STEP…", "Write the selected bodies (or all bodies) as exact STEP geometry for other CAD apps",
+                    "File", QKeySequence(), "file-export", false, [this] { exportDialog(ExportFormat::Step); }};
+  exStep.enabled = [this] { return !inSketch() && !exportBodyIds().empty(); };
+  c.add(std::move(exStep));
   c.add({"file.preferences", "Preferences…", "Navigation style, units, updates and data locations", "File",
          QKeySequence("Ctrl+,"), "file-preferences", false, [this] { showPreferences(); }});
   c.add({"file.quit", "Quit", "Close HybridCAD (asks about unsaved changes)", "File", QKeySequence::Quit, "file-quit", false, [this] { close(); }});
@@ -445,6 +512,10 @@ void MainWindow::registerCommands() {
                  "feature-fillet", false, [this] { edgeBlendDialog(doc::EdgeBlendFeature::Kind::Fillet); }};
   fil.enabled = [this] { return !inSketch(); };
   c.add(std::move(fil));
+  CommandDef rev{"create.revolve", "Revolve…", "Turn the sketch profiles about a sketch axis (lathe-like parts)", "Create",
+                 QKeySequence("Shift+R"), "feature-revolve", false, [this] { revolveDialog(); }};
+  rev.enabled = [this] { return !inSketch(); };
+  c.add(std::move(rev));
   CommandDef cha{"create.chamfer", "Chamfer…", "Bevel the selected edges (select edges with 2 first)", "Create", QKeySequence("Ctrl+B"),
                  "feature-chamfer", false, [this] { edgeBlendDialog(doc::EdgeBlendFeature::Kind::Chamfer); }};
   cha.enabled = [this] { return !inSketch(); };
@@ -452,14 +523,19 @@ void MainWindow::registerCommands() {
 
   // ---- Sketch tools (only while a sketch is open)
   const struct { const char* id; const char* text; const char* key; const char* icon; SketchMode::Tool t; const char* desc; } tools[] = {
+    {"sketch.select", "Select", "", "select-object", SketchMode::Tool::None,
+     "Select, move and reshape sketch shapes; click a dimension to type it (Esc also switches here)"},
     {"sketch.rectangle", "Rectangle", "R", "sketch-rectangle", SketchMode::Tool::Rectangle, "Draw a rectangle from two corners"},
     {"sketch.circle", "Circle", "C", "sketch-circle", SketchMode::Tool::Circle, "Draw a circle from its centre and a point on it"},
-    {"sketch.polygon", "Polygon", "L", "sketch-line", SketchMode::Tool::Polygon,
+    {"sketch.polygon", "Polygon", "P", "sketch-polygon", SketchMode::Tool::Polygon,
      "Draw a closed polygon corner by corner; click the first corner or press Enter to close it"},
+    {"sketch.line", "Line", "L", "sketch-line", SketchMode::Tool::Line,
+     "Draw connected lines click by click; ends snap to existing points. Close on the first point, Enter or Esc ends the chain"},
+    {"sketch.arc", "Arc", "A", "sketch-arc", SketchMode::Tool::Arc, "Draw an arc: click its start, its end, then a point on the arc"},
   };
   for (const auto& t : tools) {
     const SketchMode::Tool tool = t.t;
-    CommandDef d{t.id, t.text, t.desc, "Sketch", QKeySequence(t.key), t.icon, true, [this, tool] { sketch_->setTool(tool); }};
+    CommandDef d{t.id, t.text, t.desc, "Sketch", QKeySequence(QString(t.key)), t.icon, true, [this, tool] { sketch_->setTool(tool); }};
     d.enabled = [this] { return inSketch(); };
     d.checked = [this, tool] { return inSketch() && sketch_->tool() == tool; };
     c.add(std::move(d));
@@ -468,6 +544,15 @@ void MainWindow::registerCommands() {
                  "Sketch", QKeySequence("Ctrl+Return"), "sketch-finish", false, [this] { finishSketch(); }};
   fin.enabled = [this] { return inSketch(); };
   c.add(std::move(fin));
+  registerSketchCommands();
+  registerModelCommands();
+  CommandDef pm{"edit.parameters", "Parameters…", "Show the parameter list: add, rename (expressions follow), comment and delete named values",
+                "Edit", QKeySequence("Ctrl+Shift+P"), "view-parameters", false, [this] {
+                  propsDock_->show();
+                  propsDock_->raise();
+                  paramTable_->setFocus();
+                }};
+  c.add(std::move(pm));
 
   // ---- Selection modes
   const struct { SelectionMode m; const char* id; const char* text; const char* key; const char* icon; const char* desc; } modes[] = {
@@ -536,6 +621,14 @@ void MainWindow::registerCommands() {
                 QKeySequence("Ctrl+2"), "view-parameters", true, [this] { propsDock_->setVisible(!propsDock_->isVisible()); }};
   pp.checked = [this] { return propsDock_->isVisible(); };
   c.add(std::move(pp));
+  CommandDef meas{"inspect.measure", "Measure", "Distance, angle, length, area or volume of one or two picked items", "Inspect",
+                  QKeySequence("M"), "inspect-measure", true, [this] { measureDock_->setVisible(!measureDock_->isVisible()); }};
+  meas.checked = [this] { return measureDock_ && measureDock_->isVisible(); };
+  c.add(std::move(meas));
+  CommandDef sec{"inspect.section", "Section View", "Cut the view with a plane to look inside the bodies (the model is not changed)",
+                 "Inspect", QKeySequence("Ctrl+Shift+C"), "inspect-section", true, [this] { sectionDock_->setVisible(!sectionDock_->isVisible()); }};
+  sec.checked = [this] { return sectionDock_ && sectionDock_->isVisible(); };
+  c.add(std::move(sec));
   CommandDef tl{"view.timelinePanel", "Timeline", "Show or hide the timeline of modelling steps at the bottom", "Window",
                 QKeySequence("Ctrl+3"), "view-history", true, [this] { timelineDock_->setVisible(!timelineDock_->isVisible()); }};
   tl.checked = [this] { return timelineDock_->isVisible(); };
@@ -572,12 +665,19 @@ void MainWindow::buildMenus() {
   addAll(file, {"file.new", "file.open"});
   recentMenu_ = file->addMenu("Open Recent");
   recentMenu_->setObjectName("recentMenu");
-  addAll(file, {"file.save", "file.saveAs", "", "file.openExample", "", "file.importMesh", "", "file.preferences", "", "file.quit"});
+  addAll(file, {"file.save", "file.saveAs", "", "file.openExample", "", "file.importMesh", "file.insertImage", "file.exportStl", "file.exportStep", "", "file.preferences", "", "file.quit"});
   rebuildRecentMenu();
   addAll(menuBar()->addMenu("&Edit"), {"edit.undo", "edit.redo", "", "edit.deleteStep", "edit.suppress", "", "edit.rollToEnd",
-                                       "edit.deleteAfterMarker"});
-  addAll(menuBar()->addMenu("&Create"), {"create.sketch", "create.extrude", "", "create.fillet", "create.chamfer"});
-  addAll(menuBar()->addMenu("S&ketch"), {"sketch.rectangle", "sketch.circle", "sketch.polygon", "", "sketch.finish"});
+                                       "edit.deleteAfterMarker", "", "edit.parameters"});
+  addAll(menuBar()->addMenu("&Create"), {"create.sketch", "create.extrude", "create.revolve", "create.sweep", "create.loft", "",
+                                         "create.fillet", "create.chamfer", "create.shell", "create.draft", "", "create.combine",
+                                         "create.patternLinear", "create.patternCircular", "create.mirror"});
+  addAll(menuBar()->addMenu("C&onstruct"), {"construct.plane", "construct.axis"});
+  addAll(menuBar()->addMenu("S&ketch"), {"sketch.select", "sketch.line", "sketch.arc", "sketch.rectangle", "sketch.circle", "sketch.polygon", "",
+                                              "sketch.dimension", "sketch.coincident", "sketch.horizontal", "sketch.vertical",
+                                              "sketch.parallel", "sketch.perpendicular", "sketch.equal", "sketch.tangent",
+                                              "sketch.midpoint", "sketch.concentric", "sketch.fix", "sketch.hdistance",
+                                              "sketch.vdistance", "sketch.construction", "", "sketch.finish"});
   auto* select = menuBar()->addMenu("&Select");
   auto* modeGroup = new QActionGroup(this);
   for (const char* id : {"select.vertex", "select.edge", "select.face", "select.object"}) {
@@ -593,6 +693,7 @@ void MainWindow::buildMenus() {
     unitGroup->addAction(c.action(id));
     units->addAction(c.action(id));
   }
+  addAll(menuBar()->addMenu("&Inspect"), {"inspect.measure", "inspect.section"});
   addAll(menuBar()->addMenu("&Window"), {"view.browserPanel", "view.propertiesPanel", "view.timelinePanel"});
   addAll(menuBar()->addMenu("&Help"), {"help.commandSearch", "help.shortcuts", "help.welcome", "", "help.checkUpdates", "help.openLogs", "",
                                        "help.about"});
@@ -621,8 +722,9 @@ void MainWindow::buildToolbars() {
   model->setMovable(false);
   model->setIconSize(QSize(24, 24));
   addToolBar(Qt::TopToolBarArea, model);
-  for (const char* id : {"file.open", "file.save", "", "edit.undo", "edit.redo", "", "create.sketch", "create.extrude", "create.fillet",
-                         "create.chamfer"}) {
+  for (const char* id : {"file.open", "file.save", "", "edit.undo", "edit.redo", "", "create.sketch", "create.extrude", "create.revolve", "create.sweep",
+                         "create.loft", "", "create.fillet", "create.chamfer", "create.shell", "create.draft", "", "create.combine",
+                         "create.patternLinear", "create.patternCircular", "create.mirror", "", "construct.plane", "construct.axis"}) {
     if (!*id) model->addSeparator();
     else model->addAction(c.action(id));
   }
@@ -631,8 +733,10 @@ void MainWindow::buildToolbars() {
   sketchBar_->setMovable(false);
   sketchBar_->setIconSize(QSize(24, 24));
   sketchBar_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  addToolBarBreak(Qt::TopToolBarArea);
   addToolBar(Qt::TopToolBarArea, sketchBar_);
-  for (const char* id : {"sketch.rectangle", "sketch.circle", "sketch.polygon"}) sketchBar_->addAction(c.action(id));
+  for (const char* id : {"sketch.select", "sketch.line", "sketch.arc", "sketch.rectangle", "sketch.circle", "sketch.polygon"})
+    sketchBar_->addAction(c.action(id));
   sketchBar_->addSeparator();
   auto* snapLabel = new QLabel("  Snap ");
   snapLabel->setToolTip("Clicked points snap to this grid step. Hold Ctrl to place a point freely.");
@@ -647,6 +751,15 @@ void MainWindow::buildToolbars() {
   sketchBar_->addSeparator();
   sketchBar_->addAction(c.action("sketch.finish"));
   sketchBar_->hide();
+  sketchRulesBar_ = new QToolBar("Sketch Constraints", this);
+  sketchRulesBar_->setObjectName("sketchRulesBar");
+  sketchRulesBar_->setMovable(false);
+  sketchRulesBar_->setIconSize(QSize(22, 22));
+  sketchRulesBar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+  addToolBarBreak(Qt::TopToolBarArea);
+  addToolBar(Qt::TopToolBarArea, sketchRulesBar_);
+  buildSketchConstraintBar(sketchRulesBar_);
+  sketchRulesBar_->hide();
 }
 
 void MainWindow::showShortcuts() {
@@ -737,7 +850,7 @@ int MainWindow::recomputeAndRefresh() {
     restored = scene_->restoreSelection(doc_, selection_);
   }
   recomputeLabel_->setText(rep.failed == 0
-    ? QString("Recomputed %1 feature(s) in %2 ms").arg(rep.computed).arg(rep.totalMs, 0, 'f', 1)
+    ? QString("Recomputed %1 step(s), %2 unchanged, in %3 ms").arg(rep.computed).arg(rep.reused).arg(rep.totalMs, 0, 'f', 1)
     : QString("<span style='color:#ff7a6a'>%1 feature(s) failed</span>").arg(rep.failed));
   refreshParameterTable();
   refreshHistory();
@@ -745,7 +858,16 @@ int MainWindow::recomputeAndRefresh() {
   refreshTimeline();
   onViewportSelection();
   if (sketch_ && sketch_->active()) sketch_->redisplay();
+  if (sketchEdit_ && inSketch()) sketchEdit_->redisplay();
+  refreshSketchStatus();
   refreshHandle();
+  if (imageBox_ && imageBox_->isVisible()) {
+    if (doc_.image(currentImage_)) showImage(currentImage_);
+    else {
+      imageBox_->hide();
+      featureBox_->show();
+    }
+  }
   updateTitle();
   commands_->refreshStates();
   return restored;
@@ -758,7 +880,6 @@ void MainWindow::refreshParameterTable() {
   for (int i = 0; i < static_cast<int>(params.size()); ++i) {
     const auto& p = params[static_cast<size_t>(i)];
     auto* name = new QTableWidgetItem(QString::fromStdString(p.name));
-    name->setFlags(name->flags() & ~Qt::ItemIsEditable);
     name->setToolTip(QString::fromStdString(p.comment));
     auto* expr = new QTableWidgetItem(QString::fromStdString(p.expression));
     auto v = doc_.parameters().value(p.name);
@@ -768,18 +889,89 @@ void MainWindow::refreshParameterTable() {
     paramTable_->setItem(i, 0, name);
     paramTable_->setItem(i, 1, expr);
     paramTable_->setItem(i, 2, val);
+    paramTable_->setItem(i, 3, new QTableWidgetItem(QString::fromStdString(p.comment)));
+    QStringList users;
+    for (const auto& u : doc_.parameterUsers(p.name)) users << QString::fromStdString(u);
+    auto* used = new QTableWidgetItem(users.isEmpty() ? QString("-") : users.join(", "));
+    used->setFlags(used->flags() & ~Qt::ItemIsEditable);
+    used->setToolTip(users.join("\n"));
+    paramTable_->setItem(i, 4, used);
   }
   updating_ = false;
 }
 
-void MainWindow::onParameterEdited(int row, int column) {
-  if (updating_ || column != 1) return;
+void MainWindow::onParameterEdited(int row, int column) { onParameterCellChanged(row, column); }
+
+void MainWindow::onParameterCellChanged(int row, int column) {
+  if (updating_ || row < 0 || row >= static_cast<int>(doc_.parameters().parameters().size())) return;
   const auto p = doc_.parameters().parameters()[static_cast<size_t>(row)];
-  const std::string e = paramTable_->item(row, 1)->text().trimmed().toStdString();
-  if (e == p.expression) return;
-  beginChange(QString("Edit parameter %1").arg(QString::fromStdString(p.name)));
-  doc_.parameters().setExpression(p.name, e);
+  const std::string text = paramTable_->item(row, column)->text().trimmed().toStdString();
+  if (column == 0 && text != p.name) {
+    const std::string err = renameParameter(p.name, text);
+    if (!err.empty()) {
+      statusBar()->showMessage(QString::fromStdString(err), 8000);
+      QMetaObject::invokeMethod(this, [this] { refreshParameterTable(); }, Qt::QueuedConnection);
+    }
+  } else if (column == 1 && text != p.expression) {
+    beginChange(QString("Edit parameter %1").arg(QString::fromStdString(p.name)));
+    doc_.parameters().setExpression(p.name, text);
+    recomputeAndRefresh();
+  } else if (column == 3 && text != p.comment) {
+    beginChange(QString("Comment on %1").arg(QString::fromStdString(p.name)));
+    doc_.parameters().setComment(p.name, text);
+    updateTitle();
+    QMetaObject::invokeMethod(this, [this] { refreshParameterTable(); }, Qt::QueuedConnection);
+  }
+}
+
+std::string MainWindow::addParameter(const std::string& name, const std::string& expression, const std::string& comment) {
+  doc::ParameterTable probe = doc_.parameters();
+  if (auto err = probe.add(name, expression, comment); !err.empty()) return err;
+  beginChange(QString("Add parameter %1").arg(QString::fromStdString(name)));
+  doc_.parameters().add(name, expression, comment);
   recomputeAndRefresh();
+  return {};
+}
+
+std::string MainWindow::renameParameter(const std::string& from, const std::string& to) {
+  doc::Document probe;
+  probe.parameters() = doc_.parameters();
+  if (auto err = probe.parameters().rename(from, to); !err.empty()) return err;
+  beginChange(QString("Rename parameter %1 to %2").arg(QString::fromStdString(from), QString::fromStdString(to)));
+  doc_.renameParameter(from, to);
+  recomputeAndRefresh();
+  return {};
+}
+
+std::string MainWindow::removeParameter(const std::string& name) {
+  const auto users = doc_.parameterUsers(name);
+  if (!doc_.parameters().find(name)) return "Parameter '" + name + "' does not exist";
+  if (!users.empty()) return doc_.removeParameter(name); // explains who uses it, changes nothing
+  beginChange(QString("Delete parameter %1").arg(QString::fromStdString(name)));
+  doc_.removeParameter(name);
+  recomputeAndRefresh();
+  return {};
+}
+
+void MainWindow::addParameterRow() {
+  int n = 1;
+  while (doc_.parameters().find("Param" + std::to_string(n))) ++n;
+  const std::string name = "Param" + std::to_string(n);
+  if (addParameter(name, "10 mm").empty()) {
+    const int row = static_cast<int>(doc_.parameters().parameters().size()) - 1;
+    paramTable_->setCurrentCell(row, 0);
+    paramTable_->editItem(paramTable_->item(row, 0));
+  }
+}
+
+void MainWindow::removeSelectedParameter() {
+  const int row = paramTable_->currentRow();
+  if (row < 0 || row >= static_cast<int>(doc_.parameters().parameters().size())) {
+    statusBar()->showMessage("Select a parameter in the list first", 6000);
+    return;
+  }
+  const std::string err = removeParameter(doc_.parameters().parameters()[static_cast<size_t>(row)].name);
+  if (!err.empty()) explain("Delete Parameter", QString::fromStdString(err));
 }
 
 void MainWindow::refreshHistory() {
@@ -812,6 +1004,14 @@ void MainWindow::refreshProjectTree() {
     it->setData(0, Qt::UserRole, QString::fromStdString(f->id()));
     it->setToolTip(0, QString::fromStdString(f->summary()));
   }
+  if (!doc_.images().empty()) {
+    auto* images = new QTreeWidgetItem(project_, {"Reference Pictures"});
+    for (const auto& im : doc_.images()) {
+      auto* it = new QTreeWidgetItem(images, {QString("%1 (%2)").arg(QString::fromStdString(im.name), QString::fromStdString(im.id))});
+      it->setData(0, Qt::UserRole, QString::fromStdString(im.id));
+      it->setData(0, Qt::UserRole + 1, "image");
+    }
+  }
   for (const auto& m : doc_.meshes()) {
     auto* it = new QTreeWidgetItem(meshes, {QString("%1 (%2)").arg(QString::fromStdString(m.mesh->name), QString::fromStdString(m.id))});
     it->setData(0, Qt::UserRole, QString::fromStdString(m.id));
@@ -825,6 +1025,7 @@ void MainWindow::showFeature(const std::string& id) {
   if (timeline_) timeline_->setCurrent(QString::fromStdString(id));
   commands_->refreshStates();
   meshBox_->hide();
+  if (imageBox_) imageBox_->hide();
   featureBox_->show();
   refreshProperties();
 }
@@ -833,6 +1034,7 @@ void MainWindow::showMesh(const std::string& id) {
   for (const auto& m : doc_.meshes()) {
     if (m.id != id) continue;
     featureBox_->hide();
+    if (imageBox_) imageBox_->hide();
     meshBox_->show();
     meshInfo_->setPlainText(QString("Source: %1\nFormat: %2\n\n%3\n\nThis is polygon reference data. It is kept unchanged and is not an "
                                     "editable CAD solid. Reconstruction to CAD is planned for Phase 6.")
@@ -899,7 +1101,60 @@ void MainWindow::refreshProperties() {
       if (ex->operation != doc::ExtrudeOperation::NewBody) op += " with " + QString::fromStdString(ex->targetId);
       featureForm_->addRow("Operation", new QLabel(op));
       featureForm_->addRow("Sketch", new QLabel(QString::fromStdString(ex->inputId())));
+      auto* dirBox = new QComboBox;
+      dirBox->setObjectName("propExtent");
+      for (auto x : {doc::ExtrudeExtent::OneSide, doc::ExtrudeExtent::Symmetric, doc::ExtrudeExtent::TwoSides})
+        dirBox->addItem(doc::toString(x), static_cast<int>(x));
+      dirBox->setCurrentIndex(static_cast<int>(ex->extent()));
+      const std::string fid = ex->id();
+      connect(dirBox, &QComboBox::currentIndexChanged, this, [this, fid, dirBox](int) {
+        const auto x = static_cast<doc::ExtrudeExtent>(dirBox->currentData().toInt());
+        QMetaObject::invokeMethod(this, [this, fid, x] {
+          auto* e = dynamic_cast<doc::ExtrudeFeature*>(doc_.feature(fid));
+          if (!e || e->extent() == x) return;
+          beginChange(QString("Extrude direction: %1").arg(doc::toString(x)));
+          static_cast<doc::ExtrudeFeature*>(doc_.feature(fid))->setExtent(x);
+          recomputeAndRefresh();
+        }, Qt::QueuedConnection);
+      });
+      featureForm_->addRow("Direction", dirBox);
     }
+  }
+  if (auto* rv = dynamic_cast<doc::RevolveFeature*>(f)) {
+    QString op = doc::toString(rv->operation);
+    if (rv->operation != doc::ExtrudeOperation::NewBody) op += " with " + QString::fromStdString(rv->targetId);
+    featureForm_->addRow("Operation", new QLabel(op));
+    featureForm_->addRow("Sketch", new QLabel(QString::fromStdString(rv->inputId())));
+    auto* axisBox = new QComboBox;
+    axisBox->setObjectName("revolveAxis");
+    axisBox->addItem("Sketch horizontal axis (U)", QString("U"));
+    axisBox->addItem("Sketch vertical axis (V)", QString("V"));
+    if (const auto* sk = dynamic_cast<const doc::SketchFeature*>(doc_.feature(rv->inputId())))
+      for (const auto& en : sk->entities())
+        if (en.kind == doc::SketchEntity::Kind::Line)
+          axisBox->addItem(QString("Line %1%2").arg(QString::fromStdString(en.name), en.construction ? " (construction)" : ""),
+                           QString::fromStdString("L:" + en.name));
+    const QString cur = rv->axis == doc::RevolveAxis::SketchU   ? QString("U")
+                        : rv->axis == doc::RevolveAxis::SketchV ? QString("V")
+                                                                : QString::fromStdString("L:" + rv->axisRef);
+    axisBox->setCurrentIndex(std::max(0, axisBox->findData(cur)));
+    const std::string fid = rv->id();
+    connect(axisBox, &QComboBox::currentIndexChanged, this, [this, fid, axisBox](int) {
+      const QString d = axisBox->currentData().toString();
+      QMetaObject::invokeMethod(this, [this, fid, d] {
+        auto* r = dynamic_cast<doc::RevolveFeature*>(doc_.feature(fid));
+        if (!r) return;
+        const auto a = d == "U" ? doc::RevolveAxis::SketchU : d == "V" ? doc::RevolveAxis::SketchV : doc::RevolveAxis::SketchLine;
+        const std::string ref = a == doc::RevolveAxis::SketchLine ? d.mid(2).toStdString() : std::string();
+        if (r->axis == a && r->axisRef == ref) return;
+        beginChange("Revolve axis");
+        r = static_cast<doc::RevolveFeature*>(doc_.feature(fid));
+        r->axis = a;
+        r->axisRef = ref;
+        recomputeAndRefresh();
+      }, Qt::QueuedConnection);
+    });
+    featureForm_->addRow("Axis", axisBox);
   }
   if (auto* sk = dynamic_cast<doc::SketchFeature*>(f)) {
     if (sk->onFace()) {
@@ -918,7 +1173,7 @@ void MainWindow::refreshProperties() {
       h->addWidget(new QLabel(QString("%1 (%2)").arg(QString::fromStdString(en.name), doc::toString(en.kind))), 1);
       auto* rm = new QToolButton;
       rm->setIcon(Icons::get("edit-delete"));
-      rm->setToolTip("Delete this profile from the sketch");
+      rm->setToolTip("Delete this shape (and its constraints) from the sketch");
       rm->setAutoRaise(true);
       const std::string name = en.name;
       connect(rm, &QToolButton::clicked, this, [this, fid, name] {
@@ -931,8 +1186,39 @@ void MainWindow::refreshProperties() {
         }, Qt::QueuedConnection);
       });
       h->addWidget(rm);
-      featureForm_->addRow("Profile", row);
+      featureForm_->addRow(en.construction ? "Construction" : "Shape", row);
     }
+    for (const auto& con : sk->constraints()) {
+      auto* row = new QWidget;
+      auto* h = new QHBoxLayout(row);
+      h->setContentsMargins(0, 0, 0, 0);
+      QString refs;
+      for (const auto& r : con.refs) refs += (refs.isEmpty() ? "" : ", ") + QString::fromStdString(r);
+      QString text = QString("%1 %2 (%3)").arg(QString::fromStdString(con.name), doc::toString(con.type), refs);
+      if (con.isDimension())
+        if (const auto* p = sk->param(con.name)) text += " = " + QString::fromStdString(p->expression);
+      auto* lbl = new QLabel(text);
+      lbl->setWordWrap(true);
+      h->addWidget(lbl, 1);
+      auto* rm = new QToolButton;
+      rm->setIcon(Icons::get("edit-delete"));
+      rm->setToolTip("Delete this constraint");
+      rm->setAutoRaise(true);
+      const std::string name = con.name;
+      connect(rm, &QToolButton::clicked, this, [this, fid, name] {
+        QMetaObject::invokeMethod(this, [this, fid, name] {
+          auto* s = dynamic_cast<doc::SketchFeature*>(doc_.feature(fid));
+          if (!s) return;
+          beginChange(QString("Delete constraint %1").arg(QString::fromStdString(name)));
+          static_cast<doc::SketchFeature*>(doc_.feature(fid))->removeConstraint(name);
+          recomputeAndRefresh();
+        }, Qt::QueuedConnection);
+      });
+      h->addWidget(rm);
+      featureForm_->addRow("Constraint", row);
+    }
+    if (!sk->constraints().empty() || !sk->solveInfo().message.empty())
+      featureForm_->addRow("Solver", new QLabel(sketchStatusText(*sk)));
     if (!inSketch()) {
       auto* editBtn = new QPushButton("Edit Sketch");
       connect(editBtn, &QPushButton::clicked, this, [this, fid] {
@@ -973,6 +1259,7 @@ QString MainWindow::selectionText() const {
 void MainWindow::onViewportSelection() {
   if (!view_->isReady()) return;
   selection_ = scene_->currentSelection(doc_);
+  refreshMeasure();
   if (selection_.empty()) {
     selLabel_->setText("Nothing selected");
     selectionInfo_->setText(QString("<span style='color:#8a8e94'>Click geometry in the viewport. Current mode: <b>%1</b>.</span>")
@@ -994,6 +1281,7 @@ void MainWindow::onViewportSelection() {
   if (!doc_.feature(owner)) owner = r.featureId;
   currentFeature_ = owner;
   meshBox_->hide();
+  if (imageBox_) imageBox_->hide();
   featureBox_->show();
   refreshProperties();
 }

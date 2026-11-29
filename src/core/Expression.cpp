@@ -81,6 +81,7 @@ private:
       if (pos_ < s_.size() && std::isalpha(static_cast<unsigned char>(s_[pos_]))) {
         std::string unit = identifier();
         if (auto f = lengthUnitFactor(unit)) return v * *f;
+        if (unit == "deg") return v; // angles are kept in degrees
         pos_ = save; // not a unit; let the caller report the stray identifier
       } else {
         pos_ = save;
@@ -137,6 +138,31 @@ bool isValidIdentifier(const std::string& name) {
   for (char c : name)
     if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) return false;
   return !lengthUnitFactor(name).has_value();
+}
+
+std::string renameIdentifier(const std::string& text, const std::string& from, const std::string& to) {
+  auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+  std::string out;
+  size_t i = 0;
+  while (i < text.size()) {
+    const char c = text[i];
+    const bool starts = (std::isalpha(static_cast<unsigned char>(c)) || c == '_') && (i == 0 || (!word(text[i - 1]) && text[i - 1] != '.'));
+    if (!starts) {
+      out += c;
+      ++i;
+      continue;
+    }
+    size_t j = i;
+    while (j < text.size() && word(text[j])) ++j;
+    // A unit right after a number ("10 mm") is not a name.
+    size_t k = i;
+    while (k > 0 && text[k - 1] == ' ') --k;
+    const bool unit = k > 0 && (std::isdigit(static_cast<unsigned char>(text[k - 1])) || text[k - 1] == '.');
+    const std::string name = text.substr(i, j - i);
+    out += (!unit && name == from) ? to : name;
+    i = j;
+  }
+  return out;
 }
 
 } // namespace hcad

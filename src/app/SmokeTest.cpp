@@ -4,6 +4,7 @@
 #include "app/PreferencesDialog.h"
 #include "app/WelcomeDialog.h"
 #include "app/SketchMode.h"
+#include "app/SketchEditor.h"
 #include "app/DragHandle.h"
 #include "app/TimelineWidget.h"
 #include "document/Features.h"
@@ -12,6 +13,13 @@
 #include <GProp_GProps.hxx>
 
 #include <QApplication>
+#include <QImage>
+#include <QLabel>
+#include <QSlider>
+#include <QDoubleSpinBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QKeyEvent>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -71,7 +79,7 @@ struct Runner {
     check(pm.save(dir + "/" + name + ".png"), "screenshot " + name);
   }
   // Picks the centroid of a persistently named sub-shape of a feature body.
-  bool pickRef(const std::string& featureId, const std::string& ref) {
+  bool pickRef(const std::string& featureId, const std::string& ref, bool add = false) {
     w->viewport()->finishAnimation();
     const auto* f = w->document().feature(featureId);
     if (!f) return false;
@@ -83,7 +91,7 @@ struct Runner {
     else { BRepGProp::LinearProperties(*s, p); }
     gp_Pnt c = s->ShapeType() == TopAbs_VERTEX ? BRep_Tool_Pnt(*s) : p.CentreOfMass();
     QPoint px = w->viewport()->project(c.X(), c.Y(), c.Z());
-    w->viewport()->pickAtPixel(px.x(), px.y(), false);
+    w->viewport()->pickAtPixel(px.x(), px.y(), add);
     settle();
     return true;
   }
@@ -432,6 +440,262 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       w->viewport()->fitAll();
       r.settle();
       r.shot("16_face_extrude");
+
+      // ---- 0.2.5: editing sketch shapes in the viewport with the mouse
+      w->newEmptyProject(false);
+      r.settle();
+      const std::string esk = w->startSketch(kernel::SketchPlane::XY);
+      r.settle();
+      {
+        Handle(Graphic3d_Camera) cam = w->viewport()->view()->Camera();
+        const gp_Vec shift(cam->Center(), gp_Pnt(30, 20, 0));
+        cam->SetEyeAndCenter(cam->Eye().Translated(shift), cam->Center().Translated(shift));
+        w->viewport()->view()->SetScale(4.0);
+      }
+      w->setSnapStep(1);
+      r.settle();
+      w->commands().trigger("sketch.rectangle");
+      click(0, 0);
+      click(40, 30);
+      const double dpr = w->viewport()->devicePixelRatioF();
+      auto sendMouse = [&](QEvent::Type type, const QPoint& px, Qt::MouseButton b, Qt::MouseButtons bs) {
+        const QPointF local(px.x() / dpr, px.y() / dpr);
+        QMouseEvent ev(type, local, w->viewport()->mapToGlobal(local), b, bs, Qt::NoModifier);
+        QApplication::sendEvent(w->viewport(), &ev);
+      };
+      auto mouseDrag = [&](const gp_Pnt& a, const gp_Pnt& b) {
+        const QPoint from = w->viewport()->project(a.X(), a.Y(), a.Z());
+        const QPoint to = w->viewport()->project(b.X(), b.Y(), b.Z());
+        sendMouse(QEvent::MouseMove, from, Qt::NoButton, Qt::NoButton);
+        sendMouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 6; ++i) sendMouse(QEvent::MouseMove, from + (to - from) * i / 6, Qt::NoButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        r.settle();
+      };
+      auto key = [&](int k) {
+        QKeyEvent ev(QEvent::KeyPress, k, Qt::NoModifier);
+        QApplication::sendEvent(w->viewport(), &ev);
+        r.settle();
+      };
+      key(Qt::Key_Escape);
+      r.check(w->sketchMode()->tool() == SketchMode::Tool::None && w->sketchEditor()->enabled() && w->inSketch(),
+              "Esc after drawing switches to Select and stays in the sketch");
+      auto* es = dynamic_cast<doc::SketchFeature*>(w->document().feature(esk));
+      click(20, 0.3); // on the bottom edge
+      r.check(w->sketchEditor()->selected() == "R1", "click on the rectangle selects it");
+      mouseDrag(gp_Pnt(40, 30, 0), gp_Pnt(50.3, 39.8, 0)); // top-right corner grip
+      es = dynamic_cast<doc::SketchFeature*>(w->document().feature(esk));
+      r.check(es && es->param("R1.W")->expression == "50 mm" && es->param("R1.H")->expression == "40 mm",
+              QString("dragging the corner resizes to 50 x 40 mm (%1 x %2)")
+                  .arg(es ? QString::fromStdString(es->param("R1.W")->expression) : "-",
+                       es ? QString::fromStdString(es->param("R1.H")->expression) : "-"));
+      mouseDrag(gp_Pnt(20, 20, 0), gp_Pnt(25.2, 20, 0)); // inside: move
+      es = dynamic_cast<doc::SketchFeature*>(w->document().feature(esk));
+      r.check(es && es->param("R1.X")->expression == "5 mm" && es->param("R1.Y")->expression == "0 mm",
+              QString("dragging the shape moves it by 5 mm (X %1)").arg(es ? QString::fromStdString(es->param("R1.X")->expression) : "-"));
+      r.check(w->sketchEditor()->dimensions().size() == 2, "the selected rectangle shows width and height");
+      r.shot("18_sketch_edit");
+      {
+        const QPoint lp = w->sketchEditor()->dimensionPixel(0);
+        sendMouse(QEvent::MouseMove, lp, Qt::NoButton, Qt::NoButton);
+        sendMouse(QEvent::MouseButtonPress, lp, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseButtonRelease, lp, Qt::LeftButton, Qt::NoButton);
+        r.settle();
+        QLineEdit* ed = nullptr;
+        for (QWidget* tw : QApplication::topLevelWidgets())
+          if (tw->objectName() == "dimensionEditor" && tw->isVisible()) ed = qobject_cast<QLineEdit*>(tw);
+        r.check(ed != nullptr, "clicking the width dimension opens a value field");
+        if (ed) {
+          r.shot("19_dimension_field");
+          ed->setText("70");
+          QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+          QApplication::sendEvent(ed, &enter);
+          r.settle();
+        }
+        es = dynamic_cast<doc::SketchFeature*>(w->document().feature(esk));
+        r.check(es && es->param("R1.W")->expression == "70 mm", "typing 70 sets the width to 70 mm");
+      }
+      key(Qt::Key_Delete);
+      es = dynamic_cast<doc::SketchFeature*>(w->document().feature(esk));
+      r.check(es && es->entities().empty(), "Delete removes the selected shape");
+      r.check(w->undo(), "undo the delete");
+      w->finishSketch();
+      w->setSelectionMode(SelectionMode::Object);
+      r.settle();
+      {
+        const QPoint px = w->viewport()->project(30, 15, 0);
+        sendMouse(QEvent::MouseMove, px, Qt::NoButton, Qt::NoButton);
+        sendMouse(QEvent::MouseButtonPress, px, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseButtonRelease, px, Qt::LeftButton, Qt::NoButton);
+        sendMouse(QEvent::MouseButtonDblClick, px, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseButtonRelease, px, Qt::LeftButton, Qt::NoButton);
+        r.settle();
+        r.settle();
+      }
+      r.check(w->inSketch() && w->activeSketch() == esk && w->sketchMode()->tool() == SketchMode::Tool::None,
+              "double-click on a sketch in the model opens it for editing");
+      w->finishSketch();
+
+      // ---- 0.2.6: revolve and symmetric extrude
+      w->newEmptyProject(false);
+      r.settle();
+      const std::string rsk = w->startSketch(kernel::SketchPlane::XZ);
+      w->commands().trigger("sketch.polygon");
+      for (auto [u, v] : std::vector<std::pair<double, double>>{{10, 0}, {25, 0}, {25, 8}, {15, 8}, {15, 30}, {10, 30}})
+        w->sketchMode()->clickAt(u, v);
+      w->sketchMode()->closePolygon();
+      w->finishSketch();
+      const std::string rv = w->addRevolve(rsk, doc::RevolveAxis::SketchV, "360", doc::ExtrudeOperation::NewBody, {}, &err);
+      r.check(err.empty(), "revolve an L profile about the sketch vertical axis: " + QString::fromStdString(err));
+      const std::string bsk = w->startSketch(kernel::SketchPlane::XZ);
+      w->commands().trigger("sketch.circle");
+      w->sketchMode()->clickAt(0, 20);
+      w->sketchMode()->clickAt(4, 20);
+      w->finishSketch();
+      const std::string sym = w->addExtrude(bsk, "30 mm", doc::ExtrudeOperation::Cut, rv, &err);
+      static_cast<doc::ExtrudeFeature*>(w->document().feature(sym))->setExtent(doc::ExtrudeExtent::Symmetric);
+      w->recomputeAndRefresh();
+      r.check(w->document().feature(sym)->status == doc::FeatureStatus::Ok,
+              "symmetric cut goes through both walls: " + QString::fromStdString(w->document().feature(sym)->error));
+      w->commands().trigger("view.iso");
+      w->viewport()->fitAll();
+      r.settle();
+      r.shot("20_revolve_symmetric_cut");
+
+      // ---- 0.2.7: measure and section view
+      w->newEmptyProject(false);
+      r.settle();
+      const std::string m1 = w->startSketch(kernel::SketchPlane::XY);
+      w->commands().trigger("sketch.rectangle");
+      w->sketchMode()->clickAt(0, 0);
+      w->sketchMode()->clickAt(40, 30);
+      w->sketchMode()->clickAt(60, 0);
+      w->sketchMode()->clickAt(80, 30);
+      w->finishSketch();
+      const std::string mb = w->addExtrude(m1, "20 mm", doc::ExtrudeOperation::NewBody, {}, &err);
+      w->commands().trigger("view.iso");
+      w->viewport()->fitAll();
+      w->commands().trigger("inspect.measure");
+      w->setSelectionMode(SelectionMode::Face);
+      r.pickRef(mb, "Extrude1.End.R1");
+      r.pickRef(mb, "Extrude1.End.R2", true);
+      const auto mm = w->measureRefs(w->selection());
+      r.check(w->selection().size() == 2 && mm.ok() && std::abs(mm.distance - 20) < 1e-6 && mm.hasAngle && std::abs(mm.angleDeg) < 1e-6,
+              QString("measure two top faces: distance %1 mm, angle %2 (%3 picked)").arg(mm.distance).arg(mm.angleDeg).arg(w->selection().size()));
+      r.shot("21_measure");
+      w->commands().trigger("inspect.measure");
+      w->setSelectionMode(SelectionMode::Object);
+      w->commands().trigger("inspect.section");
+      if (auto* box = w->findChild<QComboBox*>("sectionPlane")) box->setCurrentIndex(1);
+      if (auto* off = w->findChild<QDoubleSpinBox*>("sectionOffset")) off->setValue(15);
+      r.settle();
+      auto pres = w->scene().bodyPresentation(mb);
+      r.check(w->sectionOn() && !pres.IsNull() && !pres->ClipPlanes().IsNull() && pres->ClipPlanes()->Size() == 1,
+              "section view clips the bodies");
+      r.shot("22_section");
+      w->commands().trigger("inspect.section");
+      pres = w->scene().bodyPresentation(mb);
+      r.check(!w->sectionOn() && (pres->ClipPlanes().IsNull() || pres->ClipPlanes()->Size() == 0), "closing the section shows the whole body");
+
+      // ---- reference picture: insert, opacity, calibrate with real clicks
+      w->newEmptyProject(false);
+      r.settle();
+      {
+        QImage pic(400, 300, QImage::Format_RGB32);
+        pic.fill(QColor(245, 240, 225));
+        QPainter pp(&pic);
+        pp.setPen(QPen(QColor(40, 60, 140), 6));
+        pp.drawEllipse(QPoint(200, 150), 110, 110);
+        pp.drawLine(20, 280, 380, 280);
+        pp.end();
+        const QString picPath = QDir::temp().filePath("hcad_smoke_picture.png");
+        pic.save(picPath);
+        r.check(w->importImageFile(picPath, kernel::SketchPlane::XY, 80).isEmpty(), "insert a reference picture on XY (80 mm wide)");
+      }
+      w->commands().trigger("view.top");
+      w->viewport()->fitAll();
+      r.settle();
+      if (auto* op = w->findChild<QSlider*>("imageOpacity")) op->setValue(70);
+      r.check(std::abs(w->document().images()[0].opacity - 0.7) < 1e-9, "opacity slider sets 70 %");
+      w->startImageCalibration("Image1");
+      click(10, 5);
+      click(70, 5);
+      r.check(!w->calibrating(), "calibration ends after two clicks on the picture");
+      r.check(w->calibrateImage("Image1", gp_Pnt2d(10, 5), gp_Pnt2d(70, 5), 120).isEmpty() &&
+                std::abs(w->document().images()[0].width - 160) < 1e-9,
+              "60 mm on the picture calibrated to 120 mm doubles its size");
+      w->viewport()->fitAll();
+      const std::string tsk = w->startSketch(kernel::SketchPlane::XY);
+      w->commands().trigger("sketch.circle");
+      w->sketchMode()->clickAt(70, 55); // traces the circle in the picture
+      w->sketchMode()->clickAt(114, 55);
+      r.settle();
+      r.shot("23_reference_picture");
+      w->finishSketch();
+
+      // ---- 0.5: lines with constraints drawn with real clicks, dimension, DOF
+      w->newEmptyProject(false);
+      r.settle();
+      const std::string lsk = w->startSketch(kernel::SketchPlane::XY);
+      w->commands().trigger("view.top");
+      w->setSnapStep(5);
+      w->viewport()->finishAnimation();
+      r.settle();
+      w->commands().trigger("sketch.line");
+      for (auto [x, y] : std::vector<std::pair<double, double>>{{0, 0}, {50, 0}, {50, 30}, {0, 30}, {0, 0}}) click(x, y);
+      w->viewport()->fitAll();
+      r.settle();
+      auto* ls = dynamic_cast<doc::SketchFeature*>(w->document().feature(lsk));
+      r.check(ls && ls->entities().size() == 4 && !ls->result.body.isNull(),
+              QString("four clicked lines close a profile (%1 lines)").arg(ls ? ls->entities().size() : 0));
+      r.check(ls && ls->solveInfo().state == doc::SketchSolveInfo::State::Under && ls->solveInfo().dof == 2,
+              QString("joined ends, start on the origin, horizontal/vertical: 2 degrees of freedom left (%1)").arg(ls ? ls->solveInfo().dof : -1));
+      key(Qt::Key_Escape);
+      w->sketchEditor()->select("L1");
+      w->commands().trigger("sketch.dimension");
+      w->sketchEditor()->select("L2");
+      w->commands().trigger("sketch.dimension");
+      ls = dynamic_cast<doc::SketchFeature*>(w->document().feature(lsk));
+      r.check(ls && ls->solveInfo().state == doc::SketchSolveInfo::State::Full, "width and height dimensions fully constrain it");
+      if (auto* lbl = w->findChild<QLabel*>("sketchDof"))
+        r.check(lbl->text().contains("Fully constrained"), "the sketch bar shows: " + lbl->text());
+      r.check(w->sketchEditor()->editDimension("D1", "60").isEmpty(), "typing 60 into the first dimension");
+      ls = dynamic_cast<doc::SketchFeature*>(w->document().feature(lsk));
+      r.check(ls && std::abs(ls->value("L2.X1") - 60) < 1e-6, "the right side follows the new width");
+      w->commands().trigger("sketch.line");
+      click(70, 0);
+      click(70, 30);
+      key(Qt::Key_Escape);
+      w->sketchEditor()->select("L5");
+      w->commands().trigger("sketch.construction");
+      w->commands().trigger("sketch.select");
+      w->sketchEditor()->select({});
+      w->viewport()->fitAll();
+      w->viewport()->finishAnimation();
+      r.settle();
+      r.shot("24_constraints");
+      w->finishSketch();
+
+      // ---- 0.5: shell, construction plane, pattern, mirror
+      const std::string plate = w->addExtrude(lsk, "20 mm", doc::ExtrudeOperation::NewBody, {}, &err);
+      w->commands().trigger("view.iso");
+      w->setSelectionMode(SelectionMode::Face);
+      r.pickRef(plate, "Extrude1.End.L1");
+      const size_t before = w->document().features().size();
+      w->commands().trigger("create.shell");
+      r.check(w->document().features().size() == before + 1 && w->document().features().back()->error.empty(),
+              "Shell from the menu opens the picked top face");
+      w->setSelectionMode(SelectionMode::Object);
+      w->commands().trigger("construct.plane");
+      w->commands().trigger("create.patternLinear");
+      const auto* pf = w->document().features().back().get();
+      r.check(pf->type() == "Linear Pattern" && pf->error.empty(), "Linear Pattern repeats the body: " + QString::fromStdString(pf->error));
+      w->commands().trigger("create.mirror");
+      const auto* mf = w->document().features().back().get();
+      r.check(mf->type() == "Mirror" && mf->error.empty(), "Mirror about YZ: " + QString::fromStdString(mf->error));
+      w->viewport()->fitAll();
+      r.settle();
+      r.shot("25_shell_pattern_mirror");
     }
     std::printf("SMOKE TEST %s (%d failure(s))\n", r.failures ? "FAILED" : "PASSED", r.failures);
     QApplication::exit(r.failures ? 1 : 0);

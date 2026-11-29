@@ -2,6 +2,9 @@
 #include "kernel/NamedShape.h"
 #include "kernel/Nurbs.h"
 
+#include <gp_Ax1.hxx>
+#include <gp_Ax3.hxx>
+
 #include <functional>
 #include <map>
 #include <optional>
@@ -31,8 +34,26 @@ const char* toString(FeatureStatus s);
 struct FeatureResult {
   kernel::NamedShape body;
   std::optional<kernel::NurbsSurfaceDef> nurbs;
-  void clear() { body = kernel::NamedShape(); nurbs.reset(); }
+  // Construction geometry (reference planes and axes).
+  std::optional<gp_Ax3> plane;
+  std::optional<gp_Ax1> axis;
+  // The shape a Join / Cut / Intersect step combined with its target (used
+  // by patterns and mirrors to repeat the step).
+  kernel::NamedShape tool;
+  void clear() {
+    body = kernel::NamedShape();
+    nurbs.reset();
+    plane.reset();
+    axis.reset();
+    tool = kernel::NamedShape();
+  }
 };
+
+// "12", "-3.5 mm", "30 deg": a plain value that the sketch solver and
+// dragging may overwrite (anything else is a user expression and is kept).
+bool isPlainValue(const std::string& expression);
+// Formats a solved value as a plain expression ("12.5 mm", "30 deg").
+std::string plainValue(double v, ParamKind kind);
 
 class Feature;
 struct FeatureContext {
@@ -79,6 +100,12 @@ public:
   std::string error;
   FeatureResult result;
   double lastComputeMs = 0;
+  // Fingerprint of the inputs of the last successful compute (partial
+  // recompute: an unchanged step keeps its result). Not saved.
+  std::string cacheKey;
+  // Transient state that changes the result but is not saved (e.g. the
+  // sketch grip being dragged).
+  virtual std::string cacheExtra() const { return {}; }
 
   // Computes `result` from evaluated params and the input feature's result.
   // Returns an error message or empty string.

@@ -3,6 +3,7 @@
 #include "app/AppPaths.h"
 #include "app/Icons.h"
 #include "app/MainWindow.h"
+#include "app/SketchEditor.h"
 #include "app/DragHandle.h"
 #include "app/SketchMode.h"
 #include "app/TimelineWidget.h"
@@ -65,11 +66,27 @@ QString iconForFeature(const doc::Feature& f) {
     if (e && e->operation == doc::ExtrudeOperation::Intersect) return "feature-intersect";
     return "feature-extrude";
   }
+  if (t == "Revolve") return "feature-revolve";
   if (t == "Chamfer") return "feature-chamfer";
   if (t == "Fillet") return "feature-fillet";
   if (t == "Box") return "select-object";
   if (t == "NURBS Surface") return "surface-nurbs";
   if (t == "Move Control Point") return "construct-point";
+  if (t == "Sweep") return "feature-sweep";
+  if (t == "Loft") return "feature-loft";
+  if (t == "Shell") return "feature-shell";
+  if (t == "Draft") return "feature-draft";
+  if (t == "Combine") {
+    const auto* c = dynamic_cast<const doc::CombineFeature*>(&f);
+    if (c && c->operation == doc::ExtrudeOperation::Cut) return "feature-subtract";
+    if (c && c->operation == doc::ExtrudeOperation::Intersect) return "feature-intersect";
+    return "feature-union";
+  }
+  if (t == "Construction Plane") return "construct-plane";
+  if (t == "Construction Axis") return "construct-axis";
+  if (t == "Linear Pattern") return "feature-pattern-linear";
+  if (t == "Circular Pattern") return "feature-pattern-circular";
+  if (t == "Mirror") return "feature-mirror";
   return "edit-feature";
 }
 
@@ -350,6 +367,7 @@ bool MainWindow::undo() {
   if (inSketch() && !doc_.feature(sketchId_)) {
     sketch_->end();
     sketchBar_->hide();
+    sketchRulesBar_->hide();
     sketchId_.clear();
   }
   recomputeAndRefresh();
@@ -502,6 +520,11 @@ std::string MainWindow::startSketchOnFace(const std::string& bodyId, const std::
 
 void MainWindow::newSketchDialog() {
   if (inSketch()) return;
+  for (const auto& r : selection_)
+    if (const doc::Feature* f = doc_.feature(r.featureId); f && f->result.plane) {
+      startSketchOnPlane(r.featureId);
+      return;
+    }
   {
     std::string body, face, why;
     if (selectedPlanarFace(body, face, &why)) {
@@ -530,6 +553,7 @@ void MainWindow::newSketchDialog() {
   plane->addItem("XY plane (top)", "XY");
   plane->addItem("XZ plane (front)", "XZ");
   plane->addItem("YZ plane (right)", "YZ");
+  for (const auto& cp : constructionFeatures(true)) plane->addItem(cp + " (construction plane)", "@" + cp);
   auto* offset = new QLineEdit("0 mm");
   offset->setToolTip("Distance of the sketch plane from the origin along its normal. Expressions and parameters work here.");
   form->addRow("Plane", plane);
@@ -538,7 +562,12 @@ void MainWindow::newSketchDialog() {
   connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
   connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
   form->addRow(bb);
+  connect(plane, &QComboBox::currentIndexChanged, offset, [plane, offset] { offset->setEnabled(!plane->currentData().toString().startsWith('@')); });
   if (dlg.exec() != QDialog::Accepted) return;
+  if (plane->currentData().toString().startsWith('@')) {
+    startSketchOnPlane(plane->currentData().toString().mid(1).toStdString());
+    return;
+  }
   kernel::SketchPlane p = kernel::SketchPlane::XY;
   kernel::sketchPlaneFromString(plane->currentData().toString().toStdString(), p);
   const QString off = offset->text().trimmed();
@@ -557,6 +586,7 @@ void MainWindow::editSketch(const std::string& id) {
   auto* s = dynamic_cast<doc::SketchFeature*>(doc_.feature(id));
   if (!s) return;
   if (inSketch()) finishSketch();
+  endImageCalibration({});
   // Like editing any earlier step: the model is shown as it was at the
   // sketch; the marker goes back to where it was when the sketch is done.
   sketchSavedActive_ = doc_.activeCount();
@@ -569,9 +599,12 @@ void MainWindow::editSketch(const std::string& id) {
   const gp_Ax3 frame = s->frame();
   if (view_->isReady()) sketchCamera_ = view_->cameraCopy();
   sketch_->begin(frame);
+  // An existing sketch opens for editing; an empty one for drawing.
+  if (!s->entities().empty()) sketch_->setTool(SketchMode::Tool::None);
   if (s->onFace()) view_->lookAlong(frame.Direction(), frame.YDirection(), true);
   else view_->setStandardView(viewFor(s->plane), true);
   sketchBar_->show();
+  sketchRulesBar_->show();
   setSelectionMode(SelectionMode::Object);
   showFeature(id);
   commands_->refreshStates();
@@ -580,8 +613,10 @@ void MainWindow::editSketch(const std::string& id) {
 
 void MainWindow::finishSketch() {
   if (!inSketch()) return;
+  sketchEdit_->clear();
   sketch_->end();
   sketchBar_->hide();
+  sketchRulesBar_->hide();
   const std::string id = sketchId_;
   sketchId_.clear();
   scene_->setActiveSketch({});
@@ -902,18 +937,34 @@ void MainWindow::extrudeDialog() {
   targetBox->setCurrentIndex(static_cast<int>(bodies.size()) - 1);
   targetBox->setEnabled(op != doc::ExtrudeOperation::NewBody);
   if (bodies.isEmpty()) opBox->setEnabled(false);
+  auto* extentBox = new QComboBox;
+  extentBox->setObjectName("extrudeExtent");
+  for (auto x : {doc::ExtrudeExtent::OneSide, doc::ExtrudeExtent::Symmetric, doc::ExtrudeExtent::TwoSides})
+    extentBox->addItem(doc::toString(x), static_cast<int>(x));
+  auto* otherSide = new QLineEdit("10 mm");
+  otherSide->setObjectName("extrudeDistance2");
+  otherSide->setToolTip("Distance on the other side of the sketch plane");
+  form->addRow("Direction", extentBox);
+  form->addRow("Other side", otherSide);
+  form->setRowVisible(otherSide, false);
   form->addRow("Operation", opBox);
   form->addRow("Body", targetBox);
-  auto apply = [this, id, opBox, targetBox] {
+  auto apply = [this, id, opBox, targetBox, extentBox, otherSide, form] {
     auto* e = dynamic_cast<doc::ExtrudeFeature*>(doc_.feature(id));
     if (!e) return;
     e->operation = static_cast<doc::ExtrudeOperation>(opBox->currentData().toInt());
     e->targetId = e->operation == doc::ExtrudeOperation::NewBody ? std::string() : targetBox->currentText().toStdString();
     targetBox->setEnabled(e->operation != doc::ExtrudeOperation::NewBody);
+    const auto ext = static_cast<doc::ExtrudeExtent>(extentBox->currentData().toInt());
+    e->setExtent(ext, otherSide->text().trimmed().toStdString());
+    if (auto* p2 = e->param("Distance2")) p2->expression = otherSide->text().trimmed().toStdString();
+    form->setRowVisible(otherSide, ext == doc::ExtrudeExtent::TwoSides);
     recomputeAndRefresh();
   };
   connect(opBox, &QComboBox::currentIndexChanged, this, apply);
   connect(targetBox, &QComboBox::currentIndexChanged, this, apply);
+  connect(extentBox, &QComboBox::currentIndexChanged, this, apply);
+  connect(otherSide, &QLineEdit::textEdited, this, apply);
   if (runFeatureEditor("Extrude " + QString::fromStdString(sketchId), id, extra)) {
     if (auto* e = dynamic_cast<doc::ExtrudeFeature*>(doc_.feature(id)); e && e->operation != doc::ExtrudeOperation::NewBody) {
       doc_.redirectLaterSteps(id, e->targetId);
@@ -940,6 +991,111 @@ void MainWindow::edgeBlendDialog(doc::EdgeBlendFeature::Kind kind) {
   if (runFeatureEditor(QString("%1 on %2 edge(s)").arg(chamfer ? "Chamfer" : "Fillet").arg(refs.size()), id)) {
     doc_.redirectLaterSteps(id, input);
     recomputeAndRefresh();
+  }
+}
+
+// ---------------------------------------------------------------- revolve
+
+std::string MainWindow::addRevolve(const std::string& sketchId, doc::RevolveAxis axis, const std::string& angle,
+                                   doc::ExtrudeOperation op, const std::string& targetId, std::string* error) {
+  if (!dynamic_cast<doc::SketchFeature*>(doc_.feature(sketchId))) {
+    if (error) *error = "Choose a sketch to revolve";
+    return {};
+  }
+  const std::string id = doc_.nextId("Revolve");
+  insertFeature(std::make_unique<doc::RevolveFeature>(id, sketchId, axis, angle, op, targetId), "Revolve");
+  if (op != doc::ExtrudeOperation::NewBody) doc_.redirectLaterSteps(id, targetId);
+  currentFeature_ = id;
+  recomputeAndRefresh();
+  if (error) *error = doc_.feature(id)->error;
+  return id;
+}
+
+void MainWindow::revolveDialog() {
+  const std::string sketchId = sketchForExtrude();
+  if (sketchId.empty()) {
+    const QString msg = "Nothing to revolve yet. Draw a sketch first (S); the profile must lie on one side of a sketch axis.";
+    statusBar()->showMessage(msg, 8000);
+    if (!promptsDisabled()) QMessageBox::information(this, "Revolve", msg);
+    return;
+  }
+  QStringList bodies;
+  for (const doc::Feature* f : doc_.tipFeatures())
+    if (!f->result.body.isNull() && !f->result.nurbs && !dynamic_cast<const doc::SketchFeature*>(f))
+      bodies << QString::fromStdString(f->id());
+  // Pick the axis the profiles do not cross (V first: a profile right of the
+  // vertical axis gives the usual turned part).
+  const auto* sk = dynamic_cast<const doc::SketchFeature*>(doc_.feature(sketchId));
+  doc::RevolveAxis axis = doc::RevolveAxis::SketchV;
+  for (auto a : {doc::RevolveAxis::SketchV, doc::RevolveAxis::SketchU})
+    if (kernel::revolveFaces(sk->result.body, doc::RevolveFeature::axisFor(sk->frame(), a), 360, "probe").ok()) {
+      axis = a;
+      break;
+    }
+  std::string axisLine; // a construction line in the sketch is the usual axis
+  for (const auto& en : sk->entities())
+    if (en.kind == doc::SketchEntity::Kind::Line && en.construction) {
+      gp_Ax1 ax;
+      if (doc::RevolveFeature::axisFor(*sk, doc::RevolveAxis::SketchLine, en.name, ax).empty() &&
+          kernel::revolveFaces(sk->result.body, ax, 360, "probe").ok()) {
+        axisLine = en.name;
+        break;
+      }
+    }
+  undo_.record(doc_, "Revolve");
+  const std::string id = doc_.nextId("Revolve");
+  {
+    auto rv = std::make_unique<doc::RevolveFeature>(id, sketchId, axisLine.empty() ? axis : doc::RevolveAxis::SketchLine, "360",
+                                                    doc::ExtrudeOperation::NewBody);
+    rv->axisRef = axisLine;
+    doc_.insertFeature(std::move(rv));
+  }
+  currentFeature_ = id;
+  recomputeAndRefresh();
+
+  auto* extra = new QWidget;
+  auto* form = new QFormLayout(extra);
+  form->setContentsMargins(0, 0, 0, 0);
+  auto* axisBox = new QComboBox;
+  axisBox->setObjectName("revolveAxis");
+  axisBox->addItem("Sketch horizontal axis (U)", QString("U"));
+  axisBox->addItem("Sketch vertical axis (V)", QString("V"));
+  for (const auto& en : sk->entities())
+    if (en.kind == doc::SketchEntity::Kind::Line)
+      axisBox->addItem(QString("Line %1%2").arg(QString::fromStdString(en.name), en.construction ? " (construction)" : ""),
+                       QString::fromStdString("L:" + en.name));
+  axisBox->setCurrentIndex(!axisLine.empty() ? std::max(0, axisBox->findData(QString::fromStdString("L:" + axisLine)))
+                           : axis == doc::RevolveAxis::SketchU ? 0 : 1);
+  auto* opBox = new QComboBox;
+  for (auto o : {doc::ExtrudeOperation::NewBody, doc::ExtrudeOperation::Join, doc::ExtrudeOperation::Cut, doc::ExtrudeOperation::Intersect})
+    opBox->addItem(doc::toString(o), static_cast<int>(o));
+  auto* targetBox = new QComboBox;
+  targetBox->addItems(bodies);
+  targetBox->setCurrentIndex(static_cast<int>(bodies.size()) - 1);
+  targetBox->setEnabled(false);
+  if (bodies.isEmpty()) opBox->setEnabled(false);
+  form->addRow("Axis", axisBox);
+  form->addRow("Operation", opBox);
+  form->addRow("Body", targetBox);
+  auto apply = [this, id, axisBox, opBox, targetBox] {
+    auto* r = dynamic_cast<doc::RevolveFeature*>(doc_.feature(id));
+    if (!r) return;
+    const QString a = axisBox->currentData().toString();
+    r->axis = a == "U" ? doc::RevolveAxis::SketchU : a == "V" ? doc::RevolveAxis::SketchV : doc::RevolveAxis::SketchLine;
+    r->axisRef = r->axis == doc::RevolveAxis::SketchLine ? a.mid(2).toStdString() : std::string();
+    r->operation = static_cast<doc::ExtrudeOperation>(opBox->currentData().toInt());
+    r->targetId = r->operation == doc::ExtrudeOperation::NewBody ? std::string() : targetBox->currentText().toStdString();
+    targetBox->setEnabled(r->operation != doc::ExtrudeOperation::NewBody);
+    recomputeAndRefresh();
+  };
+  connect(axisBox, &QComboBox::currentIndexChanged, this, apply);
+  connect(opBox, &QComboBox::currentIndexChanged, this, apply);
+  connect(targetBox, &QComboBox::currentIndexChanged, this, apply);
+  if (runFeatureEditor("Revolve " + QString::fromStdString(sketchId), id, extra)) {
+    if (auto* r = dynamic_cast<doc::RevolveFeature*>(doc_.feature(id)); r && r->operation != doc::ExtrudeOperation::NewBody) {
+      doc_.redirectLaterSteps(id, r->targetId);
+      recomputeAndRefresh();
+    }
   }
 }
 

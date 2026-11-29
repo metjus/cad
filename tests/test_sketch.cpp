@@ -85,7 +85,6 @@ TEST(Sketch, RejectsBadProfiles) {
   bow.name = "L1";
   bow.points = {{0, 0}, {10, 10}, {10, 0}, {0, 10}};
   EXPECT_FALSE(kernel::makeSketchFaces(SketchPlane::XY, 0, {bow}, "S").ok());
-  EXPECT_FALSE(kernel::makeSketchFaces(SketchPlane::XY, 0, {rect("R1", 0, 0, 10, 10), rect("R2", 5, 5, 10, 10)}, "S").ok());
   EXPECT_FALSE(kernel::makeSketchFaces(SketchPlane::XY, 0, {circle("C1", 0, 0, 0)}, "S").ok());
   EXPECT_FALSE(kernel::makeSketchFaces(SketchPlane::XY, 0, {}, "S").ok());
 }
@@ -221,4 +220,83 @@ TEST(Handles, EdgeArrowPointsOutOfTheCorner) {
   EXPECT_NEAR(dir.Z(), std::sqrt(0.5), 1e-9);  // up
   EXPECT_NEAR(dir.Y(), -std::sqrt(0.5), 1e-9); // and out of the -Y wall
   EXPECT_NE(kernel::edgeHandle(box.shape, "Edge(Box1.Top|Nope)", base, dir), "");
+}
+
+// Owner report 2026-11-29: a second rectangle touching the first gave an
+// error. Touching or overlapping profiles now join into one region.
+TEST(SketchRegions, TouchingRectanglesJoin) {
+  auto r = kernel::makeSketchFaces(SketchPlane::XY, 0, {rect("R1", 0, 0, 10, 10), rect("R2", 10, 0, 10, 10)}, "S");
+  ASSERT_TRUE(r.ok()) << r.error;
+  auto f = r.shape.resolve("S.R1+R2");
+  ASSERT_TRUE(f);
+  EXPECT_NEAR(area(*f), 200, 1e-6);
+  auto e = kernel::extrudeFaces(r.shape, gp::DZ(), 5, "E");
+  ASSERT_TRUE(e.ok()) << e.error;
+  EXPECT_NEAR(volume(e.shape.shape()), 1000, 1e-6);
+  EXPECT_EQ(e.shape.shape().ShapeType(), TopAbs_SOLID);
+  EXPECT_TRUE(e.shape.resolve("E.End.R1+R2"));
+  EXPECT_TRUE(e.shape.resolve("E.R1.1")); // side faces keep their sketch names
+  EXPECT_TRUE(e.shape.resolve("E.R2.3"));
+}
+
+TEST(SketchRegions, OverlappingShapesUnite) {
+  auto r = kernel::makeSketchFaces(SketchPlane::XY, 0, {rect("R1", 0, 0, 10, 10), rect("R2", 5, 5, 10, 10)}, "S");
+  ASSERT_TRUE(r.ok()) << r.error;
+  EXPECT_NEAR(area(r.shape.shape()), 175, 1e-6);
+  auto c = kernel::makeSketchFaces(SketchPlane::XY, 0, {rect("R1", 0, 0, 20, 10), circle("C1", 20, 5, 10)}, "S");
+  ASSERT_TRUE(c.ok()) << c.error;
+  EXPECT_NEAR(area(c.shape.shape()), 200 + M_PI * 25 / 2, 1e-6);
+}
+
+TEST(SketchRegions, SeparateAndNestedProfiles) {
+  // Two separate rectangles: two faces. A circle inside the first: a hole.
+  auto r = kernel::makeSketchFaces(SketchPlane::XY, 0,
+                                   {rect("R1", 0, 0, 10, 10), rect("R2", 20, 0, 10, 10), circle("C1", 5, 5, 4)}, "S");
+  ASSERT_TRUE(r.ok()) << r.error;
+  EXPECT_NEAR(area(*r.shape.resolve("S.R1")), 100 - M_PI * 4, 1e-6);
+  EXPECT_NEAR(area(*r.shape.resolve("S.R2")), 100, 1e-6);
+  // Rectangle inside the hole is material again.
+  auto n = kernel::makeSketchFaces(SketchPlane::XY, 0,
+                                   {rect("R1", 0, 0, 40, 40), circle("C1", 20, 20, 30), rect("R2", 15, 15, 10, 10)}, "S");
+  ASSERT_TRUE(n.ok()) << n.error;
+  EXPECT_NEAR(area(n.shape.shape()), 1600 - M_PI * 225 + 100, 1e-6);
+}
+
+TEST(Sketch, ExtrudeFromAStartOffset) {
+  auto s = kernel::makeSketchFaces(SketchPlane::XY, 0, {rect("R1", 0, 0, 10, 20), circle("C1", 5, 10, 4)}, "S");
+  auto e = kernel::extrudeFaces(s.shape, gp::DZ(), 10, "E", -5); // symmetric 5 + 5
+  ASSERT_TRUE(e.ok()) << e.error;
+  EXPECT_EQ(e.shape.unnamedFaceCount(), 0u);
+  EXPECT_NEAR(volume(e.shape.shape()), (200 - M_PI * 4) * 10, 1e-4);
+  EXPECT_NEAR(centre(*e.shape.resolve("E.Start.R1")).Z(), -5, 1e-9);
+  EXPECT_NEAR(centre(*e.shape.resolve("E.End.R1")).Z(), 5, 1e-9);
+  EXPECT_TRUE(e.shape.resolve("Edge(E.End.R1|E.R1.1)"));
+}
+
+TEST(Revolve, FullTurnMakesARing) {
+  // Profile right of the sketch V axis (world Y on XY): a ring around Y.
+  auto s = kernel::makeSketchFaces(SketchPlane::XY, 0, {rect("R1", 10, 0, 10, 5)}, "S");
+  const gp_Ax3 fr = kernel::sketchFrame(SketchPlane::XY, 0);
+  auto r = kernel::revolveFaces(s.shape, gp_Ax1(fr.Location(), fr.YDirection()), 360, "Rev");
+  ASSERT_TRUE(r.ok()) << r.error;
+  EXPECT_NEAR(volume(r.shape.shape()), M_PI * (400 - 100) * 5, 1e-3);
+  EXPECT_FALSE(r.shape.resolve("Rev.Start.R1")); // no caps on a full turn
+  EXPECT_TRUE(r.shape.resolve("Rev.R1.1"));
+  EXPECT_TRUE(r.shape.resolve("Rev.R1.3"));
+}
+
+TEST(Revolve, PartialTurnHasCapsAndAxisIsChecked) {
+  auto s = kernel::makeSketchFaces(SketchPlane::XY, 0, {rect("R1", 10, 0, 10, 5)}, "S");
+  const gp_Ax3 fr = kernel::sketchFrame(SketchPlane::XY, 0);
+  auto r = kernel::revolveFaces(s.shape, gp_Ax1(fr.Location(), fr.YDirection()), 90, "Rev");
+  ASSERT_TRUE(r.ok()) << r.error;
+  EXPECT_NEAR(volume(r.shape.shape()), M_PI * (400 - 100) * 5 / 4, 1e-3);
+  EXPECT_TRUE(r.shape.resolve("Rev.Start.R1"));
+  EXPECT_TRUE(r.shape.resolve("Rev.End.R1"));
+  EXPECT_EQ(r.shape.unnamedFaceCount(), 0u);
+  // The U axis (world X) runs along the bottom edge of the profile: rejected.
+  auto bad = kernel::revolveFaces(s.shape, gp_Ax1(fr.Location(), fr.XDirection()), 360, "Rev");
+  EXPECT_FALSE(bad.ok());
+  EXPECT_NE(bad.error.find("axis"), std::string::npos);
+  EXPECT_FALSE(kernel::revolveFaces(s.shape, gp_Ax1(fr.Location(), fr.YDirection()), 0, "Rev").ok());
 }

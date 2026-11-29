@@ -74,20 +74,77 @@ json featureToJson(const Feature& f) {
   } else if (const auto* s = dynamic_cast<const SketchFeature*>(&f)) {
     j["plane"] = kernel::toString(s->plane);
     if (s->onFace()) j["face"] = json{{"feature", s->faceFeature}, {"ref", s->faceRef}};
+    if (s->onPlaneFeature()) j["planeFeature"] = s->planeFeature;
     json ents = json::array();
     for (const auto& en : s->entities()) {
       json je{{"kind", toString(en.kind)}, {"name", en.name}};
       if (en.kind == SketchEntity::Kind::Polygon) je["corners"] = en.corners;
+      if (en.construction) je["construction"] = true;
       ents.push_back(je);
     }
     j["entities"] = ents;
+    if (!s->constraints().empty()) {
+      json cons = json::array();
+      for (const auto& c : s->constraints()) {
+        json jc{{"name", c.name}, {"type", toString(c.type)}, {"refs", c.refs}};
+        if (c.sign < 0) jc["sign"] = -1;
+        if (c.type == SketchConstraint::Type::Fix) {
+          jc["u"] = c.fixU;
+          jc["v"] = c.fixV;
+        }
+        cons.push_back(jc);
+      }
+      j["constraints"] = cons;
+    }
+    if (!s->locked.empty()) j["locked"] = std::vector<std::string>(s->locked.begin(), s->locked.end());
   } else if (const auto* x = dynamic_cast<const ExtrudeFeature*>(&f)) {
     j["operation"] = toString(x->operation);
     if (!x->targetId.empty()) j["target"] = x->targetId;
     if (x->isFaceMode()) j["face"] = x->faceRef;
+    if (x->extent() != ExtrudeExtent::OneSide) j["extent"] = toString(x->extent());
+  } else if (const auto* rv = dynamic_cast<const RevolveFeature*>(&f)) {
+    j["axis"] = toString(rv->axis);
+    if (!rv->axisRef.empty()) j["axisRef"] = rv->axisRef;
+    j["operation"] = toString(rv->operation);
+    if (!rv->targetId.empty()) j["target"] = rv->targetId;
+  } else if (const auto* sw = dynamic_cast<const SweepFeature*>(&f)) {
+    j["path"] = sw->pathSketch;
+    j["operation"] = toString(sw->operation);
+    if (!sw->targetId.empty()) j["target"] = sw->targetId;
+  } else if (const auto* lo = dynamic_cast<const LoftFeature*>(&f)) {
+    j["sections"] = lo->sections;
+    if (lo->ruled) j["ruled"] = true;
+    j["operation"] = toString(lo->operation);
+    if (!lo->targetId.empty()) j["target"] = lo->targetId;
+  } else if (const auto* sh = dynamic_cast<const ShellFeature*>(&f)) {
+    j["openFaces"] = sh->openFaces;
+  } else if (const auto* dr = dynamic_cast<const DraftFeature*>(&f)) {
+    j["faces"] = dr->faces;
+    j["neutral"] = dr->neutralFace;
+  } else if (const auto* cb = dynamic_cast<const CombineFeature*>(&f)) {
+    j["tool"] = cb->toolId;
+    j["operation"] = toString(cb->operation);
+    if (cb->keepTool) j["keepTool"] = true;
+  } else if (const auto* cp = dynamic_cast<const ConstructionPlaneFeature*>(&f)) {
+    if (cp->mode == ConstructionPlaneFeature::Mode::Face) {
+      j["face"] = json{{"feature", cp->bodyId}, {"ref", cp->faceRef}};
+    } else {
+      j["plane"] = kernel::toString(cp->plane);
+      j["tiltAxis"] = std::string(1, cp->tiltAxis);
+    }
+  } else if (const auto* ca = dynamic_cast<const ConstructionAxisFeature*>(&f)) {
+    if (ca->bodyId.empty()) j["axis"] = std::string(1, ca->standard);
+    else j["ref"] = json{{"feature", ca->bodyId}, {"ref", ca->ref}};
+  } else if (const auto* pt = dynamic_cast<const PatternFeature*>(&f)) {
+    j["axis"] = pt->axis;
+    if (!pt->sourceFeature.empty()) j["source"] = pt->sourceFeature;
+  } else if (const auto* mi = dynamic_cast<const MirrorFeature*>(&f)) {
+    j["plane"] = mi->plane;
+    if (!mi->sourceFeature.empty()) j["source"] = mi->sourceFeature;
   }
   return j;
 }
+
 
 std::unique_ptr<Feature> featureFromJson(const json& j, std::string& err) {
   const std::string type = j.value("type", "");
@@ -119,18 +176,79 @@ std::unique_ptr<Feature> featureFromJson(const json& j, std::string& err) {
       if (kind == "Rectangle") e.kind = SketchEntity::Kind::Rectangle;
       else if (kind == "Circle") e.kind = SketchEntity::Kind::Circle;
       else if (kind == "Polygon") e.kind = SketchEntity::Kind::Polygon;
+      else if (kind == "Line") e.kind = SketchEntity::Kind::Line;
+      else if (kind == "Arc") e.kind = SketchEntity::Kind::Arc;
       else { err = id + ": unknown sketch entity '" + kind + "'"; return nullptr; }
       e.name = je.value("name", "");
       e.corners = je.value("corners", 0);
+      e.construction = je.value("construction", false);
       s->addEntityRaw(e);
     }
+    s->planeFeature = j.value("planeFeature", "");
+    for (const auto& jc : j.value("constraints", json::array())) {
+      SketchConstraint c;
+      c.name = jc.value("name", "");
+      if (!sketchConstraintTypeFromString(jc.value("type", ""), c.type)) { err = id + ": unknown sketch constraint '" + jc.value("type", "") + "'"; return nullptr; }
+      c.refs = jc.value("refs", std::vector<std::string>{});
+      c.sign = jc.value("sign", 1.0) < 0 ? -1 : 1;
+      c.fixU = jc.value("u", 0.0);
+      c.fixV = jc.value("v", 0.0);
+      if (c.name.empty()) { err = id + ": a sketch constraint has no name"; return nullptr; }
+      s->addConstraintRaw(c);
+    }
+    for (const auto& k : j.value("locked", std::vector<std::string>{})) s->locked.insert(k);
     f = std::move(s);
   } else if (type == "Extrude") {
     ExtrudeOperation op = ExtrudeOperation::NewBody;
     if (!extrudeOperationFromString(j.value("operation", "New Body"), op)) { err = id + ": unknown extrude operation"; return nullptr; }
     auto x = std::make_unique<ExtrudeFeature>(id, input, "10 mm", op, j.value("target", ""));
     x->faceRef = j.value("face", "");
+    ExtrudeExtent ext = ExtrudeExtent::OneSide;
+    if (!extrudeExtentFromString(j.value("extent", "One Side"), ext)) { err = id + ": unknown extrude extent"; return nullptr; }
+    x->setExtent(ext);
     f = std::move(x);
+  } else if (type == "Revolve") {
+    ExtrudeOperation op = ExtrudeOperation::NewBody;
+    if (!extrudeOperationFromString(j.value("operation", "New Body"), op)) { err = id + ": unknown revolve operation"; return nullptr; }
+    RevolveAxis ax;
+    if (!revolveAxisFromString(j.value("axis", ""), ax)) { err = id + ": unknown revolve axis"; return nullptr; }
+    auto rv = std::make_unique<RevolveFeature>(id, input, ax, "360", op, j.value("target", ""));
+    rv->axisRef = j.value("axisRef", "");
+    f = std::move(rv);
+  } else if (type == "Sweep" || type == "Loft" || type == "Combine") {
+    ExtrudeOperation op = ExtrudeOperation::NewBody;
+    if (!extrudeOperationFromString(j.value("operation", "New Body"), op)) { err = id + ": unknown operation"; return nullptr; }
+    if (type == "Sweep") f = std::make_unique<SweepFeature>(id, input, j.value("path", ""), op, j.value("target", ""));
+    else if (type == "Loft")
+      f = std::make_unique<LoftFeature>(id, j.value("sections", std::vector<std::string>{}), j.value("ruled", false), op, j.value("target", ""));
+    else f = std::make_unique<CombineFeature>(id, input, j.value("tool", ""), op, j.value("keepTool", false));
+  } else if (type == "Shell") {
+    f = std::make_unique<ShellFeature>(id, input, j.value("openFaces", std::vector<std::string>{}), "1 mm");
+  } else if (type == "Draft") {
+    f = std::make_unique<DraftFeature>(id, input, j.value("faces", std::vector<std::string>{}), j.value("neutral", ""), "1 deg");
+  } else if (type == "Construction Plane") {
+    if (j.contains("face")) {
+      f = ConstructionPlaneFeature::onFace(id, j["face"].value("feature", ""), j["face"].value("ref", ""), "0 mm");
+    } else {
+      kernel::SketchPlane plane;
+      if (!kernel::sketchPlaneFromString(j.value("plane", ""), plane)) { err = id + ": unknown plane"; return nullptr; }
+      auto cp = std::make_unique<ConstructionPlaneFeature>(id, plane);
+      const std::string t = j.value("tiltAxis", "U");
+      cp->tiltAxis = t == "V" ? 'V' : 'U';
+      f = std::move(cp);
+    }
+  } else if (type == "Construction Axis") {
+    if (j.contains("ref")) f = std::make_unique<ConstructionAxisFeature>(id, j["ref"].value("feature", ""), j["ref"].value("ref", ""));
+    else {
+      const std::string a = j.value("axis", "Z");
+      if (a != "X" && a != "Y" && a != "Z") { err = id + ": unknown axis"; return nullptr; }
+      f = std::make_unique<ConstructionAxisFeature>(id, a[0]);
+    }
+  } else if (type == "Linear Pattern" || type == "Circular Pattern") {
+    f = std::make_unique<PatternFeature>(id, type == "Linear Pattern" ? PatternFeature::Kind::Linear : PatternFeature::Kind::Circular, input,
+                                         j.value("axis", "X"), "2", "10", j.value("source", ""));
+  } else if (type == "Mirror") {
+    f = std::make_unique<MirrorFeature>(id, input, j.value("plane", "YZ"), j.value("source", ""));
   } else {
     err = "Unknown feature type '" + type + "' (" + id + "). The file was probably made by a newer HybridCAD.";
     return nullptr;
@@ -190,6 +308,33 @@ bool meshFromJson(const json& j, MeshReference& m, std::string& err) {
   return true;
 }
 
+// ---------------------------------------------------------------- images
+json imageToJson(const ReferenceImage& im, bool withData) {
+  json j{{"id", im.id}, {"name", im.name}, {"pixelWidth", im.pixelWidth}, {"pixelHeight", im.pixelHeight},
+         {"plane", kernel::toString(im.plane)}, {"offset", im.offset}, {"centerU", im.centerU}, {"centerV", im.centerV},
+         {"width", im.width}, {"opacity", im.opacity}, {"visible", im.visible}};
+  if (withData && im.data) j["data"] = toBase64(im.data->data(), im.data->size());
+  return j;
+}
+
+bool imageFromJson(const json& j, ReferenceImage& im, std::string& err) {
+  im.id = j.value("id", "");
+  im.name = j.value("name", "");
+  im.pixelWidth = j.value("pixelWidth", 0);
+  im.pixelHeight = j.value("pixelHeight", 0);
+  if (!kernel::sketchPlaneFromString(j.value("plane", "XY"), im.plane)) { err = "Image " + im.id + ": unknown plane"; return false; }
+  im.offset = j.value("offset", 0.0);
+  im.centerU = j.value("centerU", 0.0);
+  im.centerV = j.value("centerV", 0.0);
+  im.width = j.value("width", 100.0);
+  im.opacity = j.value("opacity", 0.5);
+  im.visible = j.value("visible", true);
+  auto buf = std::make_shared<std::vector<unsigned char>>();
+  if (!fromBase64(j.value("data", ""), *buf) || buf->empty()) { err = "Image " + im.id + ": picture data is damaged"; return false; }
+  im.data = std::move(buf);
+  return true;
+}
+
 json documentToJson(const Document& doc, bool includeMeshes, const std::string& appVersion) {
   json j;
   j["format"] = kFormatName;
@@ -206,6 +351,11 @@ json documentToJson(const Document& doc, bool includeMeshes, const std::string& 
   json meshes = json::array();
   for (const auto& m : doc.meshes()) meshes.push_back(meshToJson(m, includeMeshes));
   j["meshes"] = meshes;
+  if (!doc.images().empty()) {
+    json images = json::array();
+    for (const auto& im : doc.images()) images.push_back(imageToJson(im, includeMeshes));
+    j["images"] = images;
+  }
   return j;
 }
 
@@ -236,12 +386,20 @@ std::string documentFromJson(Document& out, const json& j, bool readMeshes) {
       if (!meshFromJson(jm, m, err)) return err;
       doc.meshes().push_back(std::move(m));
     }
+    for (const auto& ji : j.value("images", json::array())) {
+      ReferenceImage im;
+      std::string err;
+      if (!imageFromJson(ji, im, err)) return err;
+      doc.images().push_back(std::move(im));
+    }
   }
   out = std::move(doc);
   return {};
 }
 
 } // namespace
+
+std::string featureFingerprint(const Feature& f) { return featureToJson(f).dump(); }
 
 std::string toJsonText(const Document& doc, bool includeMeshes, const std::string& appVersion) {
   return documentToJson(doc, includeMeshes, appVersion).dump(includeMeshes ? 1 : -1);
@@ -284,7 +442,7 @@ std::string loadProject(Document& doc, const std::filesystem::path& path) {
 
 // ---------------------------------------------------------------- undo
 DocumentSnapshot takeSnapshot(const Document& doc, std::string label) {
-  return {toJsonText(doc, false), doc.meshes(), std::move(label)};
+  return {toJsonText(doc, false), doc.meshes(), doc.images(), std::move(label)};
 }
 
 std::string restoreSnapshot(Document& doc, const DocumentSnapshot& s) {
@@ -293,6 +451,7 @@ std::string restoreSnapshot(Document& doc, const DocumentSnapshot& s) {
     auto err = documentFromJson(tmp, json::parse(s.json), false);
     if (!err.empty()) return err;
     tmp.meshes() = s.meshes;
+    tmp.images() = s.images;
     doc = std::move(tmp);
     return {};
   } catch (const std::exception& e) {

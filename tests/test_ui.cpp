@@ -6,6 +6,7 @@
 #include "app/MainWindow.h"
 #include "app/Preferences.h"
 #include "app/SketchMode.h"
+#include "app/SketchEditor.h"
 #include "app/TimelineWidget.h"
 #include "app/UpdateService.h"
 #include "app/Version.h"
@@ -13,6 +14,8 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QImage>
+#include <QFileInfo>
 #include <QMenuBar>
 #include <QSettings>
 #include <QStandardPaths>
@@ -337,6 +340,392 @@ TEST(MainWindow, SketchOnFaceAndFaceExtrude) {
   EXPECT_EQ(w.timeline()->items().size(), 5u);
   w.undo();
   EXPECT_EQ(w.document().features().size(), 4u);
+}
+
+// Owner report: a second rectangle right next to the first gave an error.
+TEST(MainWindow, TouchingRectanglesInOneSketch) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  const std::string sk = w.startSketch(hcad::kernel::SketchPlane::XY);
+  w.commands().trigger("sketch.rectangle");
+  w.sketchMode()->clickAt(0, 0);
+  w.sketchMode()->clickAt(20, 20);
+  w.sketchMode()->clickAt(20, 0);
+  w.sketchMode()->clickAt(40, 10);
+  w.finishSketch();
+  const auto* s = w.document().feature(sk);
+  EXPECT_EQ(s->status, hcad::doc::FeatureStatus::Ok) << s->error;
+  std::string err;
+  const std::string ex = w.addExtrude(sk, "5 mm", hcad::doc::ExtrudeOperation::NewBody, {}, &err);
+  EXPECT_EQ(err, "");
+  EXPECT_EQ(w.document().feature(ex)->result.body.shape().ShapeType(), TopAbs_SOLID);
+}
+
+TEST(MainWindow, ExportsBodiesAsStlAndStep) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  EXPECT_TRUE(w.exportBodyIds().empty());
+  EXPECT_FALSE(w.commands().action("file.exportStl")->isEnabled());
+  w.openExampleProject();
+  w.commands().refreshStates();
+  const auto ids = w.exportBodyIds();
+  ASSERT_FALSE(ids.empty());
+  for (const auto& id : ids) EXPECT_EQ(dynamic_cast<const hcad::doc::SketchFeature*>(w.document().feature(id)), nullptr);
+  EXPECT_TRUE(w.commands().action("file.exportStl")->isEnabled());
+  EXPECT_TRUE(w.commands().action("file.exportStep")->isEnabled());
+  const QString dir = QDir::temp().filePath("hcad_ui_export");
+  QDir().mkpath(dir);
+  int low = 0, high = 0;
+  EXPECT_EQ(w.exportFile(dir + "/low.stl", MainWindow::ExportFormat::Stl, 0, false, &low), "");
+  EXPECT_EQ(w.exportFile(dir + "/high.stl", MainWindow::ExportFormat::Stl, 2, false, &high), "");
+  EXPECT_GT(high, low);
+  EXPECT_EQ(QFileInfo(dir + "/high.stl").size(), 84 + 50 * qint64(high));
+  EXPECT_EQ(w.exportFile(dir + "/part.step", MainWindow::ExportFormat::Step), "");
+  QFile step(dir + "/part.step");
+  ASSERT_TRUE(step.open(QIODevice::ReadOnly));
+  EXPECT_TRUE(step.read(64).startsWith("ISO-10303-21"));
+  QDir(dir).removeRecursively();
+}
+
+TEST(SketchEditing, SelectMoveReshapeDeleteAndDimensions) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  const std::string sk = w.startSketch(hcad::kernel::SketchPlane::XY);
+  EXPECT_EQ(w.sketchMode()->tool(), SketchMode::Tool::Rectangle); // empty sketch opens for drawing
+  w.sketchMode()->clickAt(0, 0);
+  w.sketchMode()->clickAt(20, 10);
+  w.commands().trigger("sketch.circle");
+  w.sketchMode()->clickAt(50, 0);
+  w.sketchMode()->clickAt(55, 0);
+  auto sketch = [&] { return static_cast<const hcad::doc::SketchFeature*>(w.document().feature(sk)); };
+  SketchEditor* ed = w.sketchEditor();
+  EXPECT_FALSE(ed->enabled());
+
+  // Esc leaves the drawing tool for Select, where the editor is on.
+  EXPECT_TRUE(w.sketchMode()->toolKey(Qt::Key_Escape));
+  EXPECT_EQ(w.sketchMode()->tool(), SketchMode::Tool::None);
+  EXPECT_TRUE(ed->enabled());
+  EXPECT_TRUE(w.commands().action("sketch.select")->isChecked());
+
+  // Hit testing: outline, inside, nothing.
+  EXPECT_EQ(ed->entityAt(gp_Pnt2d(10, 0.2), 0.5), "R1");
+  EXPECT_EQ(ed->entityAt(gp_Pnt2d(5, 5), 0.5), "R1");
+  EXPECT_EQ(ed->entityAt(gp_Pnt2d(50, 1), 0.5), "C1");
+  EXPECT_EQ(ed->entityAt(gp_Pnt2d(30, 30), 0.5), "");
+
+  // Move the whole rectangle.
+  ASSERT_TRUE(ed->select("R1"));
+  EXPECT_EQ(ed->gripAt("R1", gp_Pnt2d(20.1, 10), 0.5), 2);
+  ASSERT_EQ(ed->beginDrag("R1", -1, gp_Pnt2d(5, 5)), "");
+  ed->dragTo(gp_Pnt2d(8, 9));
+  ed->endDrag();
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.X"), 3);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.Y"), 4);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.W"), 20);
+  ASSERT_TRUE(w.commands().trigger("edit.undo")); // one undo step per drag
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.X"), 0);
+
+  // Drag the top-right corner; the opposite corner stays put, also when the
+  // drag crosses it.
+  ASSERT_EQ(ed->beginDrag("R1", 2, gp_Pnt2d(20, 10)), "");
+  ed->dragTo(gp_Pnt2d(30, 25));
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.W"), 30);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.H"), 25);
+  ed->dragTo(gp_Pnt2d(-5, -6));
+  ed->endDrag();
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.X"), -5);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.Y"), -6);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.W"), 5);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.H"), 6);
+  EXPECT_EQ(sketch()->status, hcad::doc::FeatureStatus::Ok) << sketch()->error;
+
+  // Circle: rim grip sets the diameter, centre grip moves it.
+  ASSERT_EQ(ed->beginDrag("C1", 1, gp_Pnt2d(55, 0)), "");
+  ed->dragTo(gp_Pnt2d(58, 0));
+  ed->endDrag();
+  EXPECT_DOUBLE_EQ(sketch()->value("C1.D"), 16);
+  ASSERT_EQ(ed->beginDrag("C1", 0, gp_Pnt2d(50, 0)), "");
+  ed->dragTo(gp_Pnt2d(60, 10));
+  ed->endDrag();
+  EXPECT_DOUBLE_EQ(sketch()->value("C1.X"), 60);
+  EXPECT_DOUBLE_EQ(sketch()->value("C1.D"), 16);
+
+  // Dimensions of the selected shape; typing a value or an expression.
+  ASSERT_TRUE(ed->select("R1"));
+  const auto dims = ed->dimensions();
+  ASSERT_EQ(dims.size(), 2u);
+  EXPECT_EQ(dims[0].key, "R1.W");
+  EXPECT_EQ(ed->editDimension("R1.W", "35"), "");
+  EXPECT_EQ(w.document().feature(sk)->param("R1.W")->expression, "35 mm");
+  EXPECT_EQ(ed->editDimension("R1.H", "4 mm * 3"), "");
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.H"), 12);
+  const size_t undoDepth = w.undoStack().undoCount();
+  EXPECT_NE(ed->editDimension("R1.W", "-2"), ""); // rejected, value kept, no undo step
+  EXPECT_EQ(w.document().feature(sk)->param("R1.W")->expression, "35 mm");
+  EXPECT_EQ(w.undoStack().undoCount(), undoDepth);
+
+  // A value driven by an expression is not overwritten by dragging.
+  EXPECT_NE(ed->beginDrag("R1", 2, gp_Pnt2d(30, 6)), "");
+  EXPECT_FALSE(ed->dragging());
+  EXPECT_EQ(ed->beginDrag("R1", -1, gp_Pnt2d(0, 0)), ""); // moving only touches X and Y
+  ed->endDrag();
+
+  // Delete key removes the selected shape.
+  EXPECT_TRUE(w.sketchMode()->toolKey(Qt::Key_Delete));
+  EXPECT_EQ(sketch()->entities().size(), 1u);
+  EXPECT_EQ(ed->selected(), "");
+
+  // Esc with nothing selected finishes the sketch; editing it again opens in Select.
+  EXPECT_TRUE(w.sketchMode()->toolKey(Qt::Key_Escape));
+  EXPECT_FALSE(w.inSketch());
+  EXPECT_FALSE(ed->enabled());
+  w.editSketch(sk);
+  EXPECT_EQ(w.sketchMode()->tool(), SketchMode::Tool::None);
+  EXPECT_TRUE(ed->enabled());
+  w.finishSketch();
+}
+
+TEST(SketchConstraintsUi, LinesArcsConstraintsAndDimensions) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  const std::string sk = w.startSketch(hcad::kernel::SketchPlane::XY);
+  auto sketch = [&] { return static_cast<const hcad::doc::SketchFeature*>(w.document().feature(sk)); };
+  using T = hcad::doc::SketchConstraint::Type;
+  using S = hcad::doc::SketchSolveInfo::State;
+  // A closed chain of four lines: joined ends and horizontal / vertical rules.
+  w.commands().trigger("sketch.line");
+  ASSERT_EQ(w.sketchMode()->tool(), SketchMode::Tool::Line);
+  w.sketchMode()->clickAt(5, 5);
+  w.sketchMode()->clickAt(35, 5);
+  w.sketchMode()->clickAt(35, 25);
+  w.sketchMode()->clickAt(5, 25);
+  w.sketchMode()->clickAt(5, 5); // back on the first point closes the chain
+  ASSERT_EQ(sketch()->entities().size(), 4u);
+  int coincident = 0, hv = 0;
+  for (const auto& c : sketch()->constraints()) {
+    if (c.type == T::Coincident) ++coincident;
+    if (c.type == T::Horizontal || c.type == T::Vertical) ++hv;
+  }
+  EXPECT_EQ(coincident, 4);
+  EXPECT_EQ(hv, 4);
+  EXPECT_FALSE(sketch()->result.body.isNull()); // the loop is a profile
+  EXPECT_EQ(sketch()->solveInfo().state, S::Under);
+  EXPECT_EQ(sketch()->solveInfo().dof, 4);
+  EXPECT_TRUE(w.undo()); // one undo step per line
+  EXPECT_EQ(sketch()->entities().size(), 3u);
+  EXPECT_TRUE(w.redo());
+  EXPECT_EQ(sketch()->entities().size(), 4u);
+
+  // Constraints from the selection.
+  EXPECT_TRUE(w.sketchMode()->toolKey(Qt::Key_Escape));
+  SketchEditor* ed = w.sketchEditor();
+  std::string err;
+  ed->select({});
+  EXPECT_EQ(w.applySketchConstraint(T::Parallel, &err), "");
+  EXPECT_NE(err.find("Select two lines"), std::string::npos);
+  ASSERT_TRUE(ed->select("L1"));
+  const std::string d1 = w.applySketchConstraint(T::Distance, &err); // length of L1
+  ASSERT_FALSE(d1.empty()) << err;
+  ASSERT_TRUE(ed->select("L2"));
+  const std::string d2 = w.applySketchConstraint(T::Distance, &err);
+  ASSERT_FALSE(d2.empty()) << err;
+  ASSERT_TRUE(ed->select("L1.P1"));
+  ASSERT_TRUE(ed->toggle("O"));
+  ASSERT_FALSE(w.applySketchConstraint(T::Coincident, &err).empty()) << err;
+  EXPECT_EQ(sketch()->solveInfo().state, S::Full);
+  EXPECT_NEAR(sketch()->value("L1.X1"), 0, 1e-6);
+  EXPECT_NEAR(sketch()->value("L2.Y2"), 20, 1e-6);
+  // Typing a dimension drives the geometry; the rest follows.
+  EXPECT_EQ(ed->editDimension(d1, "40"), "");
+  EXPECT_NEAR(sketch()->value("L3.X1"), 40, 1e-6);
+  // A redundant rule is refused with a reason and changes nothing.
+  const size_t before = sketch()->constraints().size();
+  ASSERT_TRUE(ed->select("L1"));
+  EXPECT_EQ(w.applySketchConstraint(T::Horizontal, &err), "");
+  EXPECT_FALSE(err.empty());
+  EXPECT_EQ(sketch()->constraints().size(), before);
+  // Dragging a fully constrained point is refused.
+  EXPECT_NE(ed->beginDrag("L1", 0, gp_Pnt2d(0, 0)), "");
+
+  // A construction line is not a profile edge and can be the revolve axis.
+  w.commands().trigger("sketch.line");
+  w.sketchMode()->clickAt(-10, 0);
+  w.sketchMode()->clickAt(-10, 30);
+  EXPECT_TRUE(w.sketchMode()->toolKey(Qt::Key_Escape));
+  ASSERT_TRUE(ed->select("L5"));
+  EXPECT_TRUE(w.toggleConstruction());
+  EXPECT_TRUE(sketch()->entity("L5")->construction);
+  // An arc whose start snaps onto a line end gets joined to it.
+  w.commands().trigger("sketch.arc");
+  w.sketchMode()->clickAtRef(40, 20, "L2.P2");
+  w.sketchMode()->clickAt(60, 20);
+  w.sketchMode()->clickAt(50, 30);
+  ASSERT_NE(sketch()->entity("A1"), nullptr);
+  bool joined = false;
+  for (const auto& c : sketch()->constraints())
+    if (c.type == T::Coincident && std::find(c.refs.begin(), c.refs.end(), "L2.P2") != c.refs.end()) joined = true;
+  EXPECT_TRUE(joined);
+  w.finishSketch();
+  EXPECT_FALSE(w.addRevolve(sk, hcad::doc::RevolveAxis::SketchV, "360 deg", hcad::doc::ExtrudeOperation::NewBody, {}, &err).empty())
+      << err;
+}
+
+TEST(ModelSteps, ShellPatternMirrorPlanesAndParametersFromTheUi) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  drawBlock(w); // Sketch1 + Extrude1: 40 x 20 x 10
+  using Op = hcad::doc::ExtrudeOperation;
+  std::string err;
+  // Nothing selected: shell explains what to pick and adds nothing.
+  const size_t steps = w.document().features().size();
+  EXPECT_EQ(w.addShell({}, "2 mm", &err), "");
+  EXPECT_NE(err.find("Select the faces"), std::string::npos);
+  EXPECT_EQ(w.document().features().size(), steps);
+  const std::string sh = w.addShell({{"Extrude1", "Extrude1.End.R1"}}, "2 mm", &err);
+  ASSERT_FALSE(sh.empty());
+  EXPECT_EQ(err, "");
+  EXPECT_EQ(w.document().tipFeatures().size(), 1u);
+  EXPECT_TRUE(w.undo());
+  EXPECT_EQ(w.document().features().size(), steps);
+  EXPECT_TRUE(w.redo());
+
+  // Construction plane above the block, a sketch on it, joined back on.
+  const std::string pl = w.addConstruction(std::make_unique<hcad::doc::ConstructionPlaneFeature>("Plane1", hcad::kernel::SketchPlane::XY, "10 mm"), &err);
+  ASSERT_EQ(pl, "Plane1") << err;
+  const std::string sk2 = w.startSketchOnPlane(pl, &err);
+  ASSERT_FALSE(sk2.empty()) << err;
+  EXPECT_NEAR(w.sketchMode()->frame().Location().Z(), 10, 1e-9);
+  w.commands().trigger("sketch.circle");
+  w.sketchMode()->clickAt(10, 10);
+  w.sketchMode()->clickAt(12, 10);
+  w.finishSketch();
+  const std::string boss = w.addExtrude(sk2, "5 mm", Op::Join, sh, &err);
+  ASSERT_FALSE(boss.empty());
+  EXPECT_EQ(err, "");
+  // Repeat the boss three times along X, then mirror the body about YZ.
+  const std::string pat = w.addPattern(
+    std::make_unique<hcad::doc::PatternFeature>(w.document().nextId("Pattern"), hcad::doc::PatternFeature::Kind::Linear, boss, "X", "3", "10 mm", boss),
+    &err);
+  ASSERT_FALSE(pat.empty());
+  EXPECT_EQ(err, "");
+  const std::string mi = w.addMirror(std::make_unique<hcad::doc::MirrorFeature>(w.document().nextId("Mirror"), pat, "YZ"), &err);
+  ASSERT_FALSE(mi.empty());
+  EXPECT_EQ(err, "");
+  for (const auto& f : w.document().features()) EXPECT_EQ(f->error, "") << f->id();
+  // The timeline shows the new steps with their own icons.
+  for (const auto& it : w.timeline()->items()) EXPECT_FALSE(it.icon.isNull());
+  // Model commands exist and are enabled outside a sketch.
+  for (const char* id : {"create.sweep", "create.loft", "create.shell", "create.draft", "create.combine", "create.patternLinear",
+                         "create.patternCircular", "create.mirror", "construct.plane", "construct.axis", "edit.parameters"}) {
+    ASSERT_NE(w.commands().action(id), nullptr) << id;
+    EXPECT_TRUE(w.commands().action(id)->isEnabled()) << id;
+  }
+
+  // Parameter manager: add, use, rename (users follow), refuse delete while used.
+  EXPECT_EQ(w.addParameter("Wall", "3 mm", "shell wall"), "");
+  EXPECT_NE(w.addParameter("Wall", "1 mm"), "");
+  w.document().feature(sh)->param("Thickness")->expression = "Wall";
+  w.recomputeAndRefresh();
+  EXPECT_EQ(w.renameParameter("Wall", "WallThickness"), "");
+  EXPECT_EQ(w.document().feature(sh)->param("Thickness")->expression, "WallThickness");
+  EXPECT_NE(w.removeParameter("WallThickness"), "");
+  EXPECT_TRUE(w.document().parameters().find("WallThickness"));
+  EXPECT_TRUE(w.undo()); // rename undone
+  EXPECT_TRUE(w.document().parameters().find("Wall"));
+}
+
+TEST(MainWindow, RevolveFromTheUi) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  EXPECT_TRUE(w.commands().action("create.revolve")->isEnabled());
+  const std::string sk = w.startSketch(hcad::kernel::SketchPlane::XZ);
+  w.sketchMode()->clickAt(20, 0);
+  w.sketchMode()->clickAt(25, 30);
+  EXPECT_FALSE(w.commands().action("create.revolve")->isEnabled()); // not inside a sketch
+  w.finishSketch();
+  // Prompts are off in tests: the command picks the free axis and turns 360 degrees.
+  ASSERT_TRUE(w.commands().trigger("create.revolve"));
+  const auto tips = w.document().tipFeatures();
+  ASSERT_EQ(tips.size(), 1u);
+  const auto* rv = dynamic_cast<const hcad::doc::RevolveFeature*>(tips[0]);
+  ASSERT_NE(rv, nullptr);
+  EXPECT_EQ(rv->status, hcad::doc::FeatureStatus::Ok) << rv->error;
+  EXPECT_EQ(rv->axis, hcad::doc::RevolveAxis::SketchV);
+  std::string err;
+  const std::string sk2 = w.startSketch(hcad::kernel::SketchPlane::XY);
+  w.sketchMode()->clickAt(-5, -5);
+  w.sketchMode()->clickAt(5, 5);
+  w.finishSketch();
+  const std::string ex = w.addExtrude(sk2, "3 mm", hcad::doc::ExtrudeOperation::NewBody, {}, &err);
+  auto* x = static_cast<hcad::doc::ExtrudeFeature*>(w.document().feature(ex));
+  x->setExtent(hcad::doc::ExtrudeExtent::Symmetric);
+  w.recomputeAndRefresh();
+  EXPECT_EQ(x->status, hcad::doc::FeatureStatus::Ok) << x->error;
+  EXPECT_EQ(x->summary().find("both sides") != std::string::npos, true);
+}
+
+TEST(MainWindow, MeasureAndSectionCommands) {
+  MainWindow w(Preferences{});
+  w.openExampleProject();
+  ASSERT_NE(w.commands().action("inspect.measure"), nullptr);
+  ASSERT_NE(w.commands().action("inspect.section"), nullptr);
+  const auto m = w.measureRefs({{"Fillet1", "Box1.Top"}});
+  ASSERT_TRUE(m.ok()) << m.error;
+  ASSERT_FALSE(m.rows.empty());
+  EXPECT_EQ(m.rows.front().first, "Area");
+  EXPECT_FALSE(w.measureRefs({}).ok());
+  w.setSection(true, 1, 5);
+  EXPECT_TRUE(w.sectionOn());
+  w.setSection(false);
+  EXPECT_FALSE(w.sectionOn());
+}
+
+TEST(MainWindow, ReferencePictureInsertCalibrateUndoSave) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  const QString dir = QDir::temp().filePath("hcad_ui_image");
+  QDir().mkpath(dir);
+  QImage pic(200, 100, QImage::Format_RGB32);
+  pic.fill(Qt::white);
+  ASSERT_TRUE(pic.save(dir + "/plan.png"));
+  QFile junk(dir + "/junk.png");
+  ASSERT_TRUE(junk.open(QIODevice::WriteOnly));
+  junk.write("not a picture");
+  junk.close();
+  EXPECT_NE(w.importImageFile(dir + "/junk.png", hcad::kernel::SketchPlane::XY), "");
+  EXPECT_TRUE(w.document().images().empty());
+
+  ASSERT_EQ(w.importImageFile(dir + "/plan.png", hcad::kernel::SketchPlane::XZ, 100), "");
+  ASSERT_EQ(w.document().images().size(), 1u);
+  const auto& im = w.document().images()[0];
+  EXPECT_EQ(im.pixelWidth, 200);
+  EXPECT_DOUBLE_EQ(im.height(), 50);
+  EXPECT_DOUBLE_EQ(im.centerU, 50); // lower-left corner on the origin
+  EXPECT_TRUE(w.isModified());
+
+  // 10 mm on the picture are really 25 mm.
+  EXPECT_EQ(w.calibrateImage("Image1", gp_Pnt2d(0, 0), gp_Pnt2d(10, 0), 25), "");
+  EXPECT_DOUBLE_EQ(w.document().images()[0].width, 250);
+  EXPECT_NE(w.calibrateImage("Image1", gp_Pnt2d(0, 0), gp_Pnt2d(0, 0), 25), "");
+  ASSERT_TRUE(w.undo());
+  EXPECT_DOUBLE_EQ(w.document().images()[0].width, 100);
+  ASSERT_TRUE(w.redo());
+
+  const QString path = dir + "/with_picture.hcad";
+  ASSERT_TRUE(w.saveProjectTo(path));
+  w.newEmptyProject(false);
+  EXPECT_TRUE(w.document().images().empty());
+  ASSERT_TRUE(w.openProjectFile(path));
+  ASSERT_EQ(w.document().images().size(), 1u);
+  EXPECT_DOUBLE_EQ(w.document().images()[0].width, 250);
+  EXPECT_EQ(w.document().images()[0].plane, hcad::kernel::SketchPlane::XZ);
+  // A picture is never exported.
+  EXPECT_TRUE(w.exportBodyIds().empty());
+  w.deleteImage("Image1");
+  EXPECT_TRUE(w.document().images().empty());
+  ASSERT_TRUE(w.undo());
+  EXPECT_EQ(w.document().images().size(), 1u);
+  QDir(dir).removeRecursively();
 }
 
 TEST(MainWindow, UndoRedoAndUnsavedChanges) {

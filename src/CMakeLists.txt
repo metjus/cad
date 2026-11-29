@@ -9,6 +9,7 @@ add_library(hcad_core STATIC
   core/Expression.cpp
   core/Units.cpp
   core/FuzzyMatch.cpp
+  core/ConstraintSolver.cpp
 )
 target_include_directories(hcad_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -26,15 +27,26 @@ add_library(hcad_kernel STATIC
   kernel/ShapeInfo.cpp
   kernel/MeshBridge.cpp
   kernel/Sketch.cpp
+  kernel/Export.cpp
+  kernel/Measure.cpp
+  kernel/Advanced.cpp
 )
+# Data exchange toolkits were renamed in OCCT 7.8 (TKDE*).
+if(OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.8)
+  set(HCAD_OCCT_EXCHANGE TKDESTEP TKDESTL TKXSBase)
+else()
+  set(HCAD_OCCT_EXCHANGE TKSTEP TKSTEPBase TKSTEPAttr TKSTEP209 TKSTL TKXSBase)
+endif()
 target_include_directories(hcad_kernel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
 target_link_libraries(hcad_kernel PUBLIC hcad_core hcad_mesh
-  TKernel TKMath TKG3d TKG2d TKBRep TKTopAlgo TKGeomBase TKGeomAlgo TKPrim TKFillet TKBO TKShHealing TKMesh)
+  TKernel TKMath TKG3d TKG2d TKBRep TKTopAlgo TKGeomBase TKGeomAlgo TKPrim TKFillet TKOffset TKBO TKShHealing TKMesh ${HCAD_OCCT_EXCHANGE})
 
 add_library(hcad_document STATIC
   document/ParameterTable.cpp
   document/Feature.cpp
   document/Features.cpp
+  document/SketchFeature.cpp
+  document/ModelFeatures.cpp
   document/Document.cpp
   document/Serialization.cpp
 )
@@ -56,8 +68,14 @@ if(HCAD_BUILD_APP)
     app/Logging.cpp app/Logging.h
     app/MainWindow.cpp app/MainWindow.h
     app/MainWindowProject.cpp
+    app/MainWindowExport.cpp
+    app/MainWindowInspect.cpp
+    app/MainWindowImage.cpp
+    app/MainWindowSketch.cpp
+    app/MainWindowFeatures.cpp
     app/CrashHandler.cpp app/CrashHandler.h
     app/SketchMode.cpp app/SketchMode.h
+    app/SketchEditor.cpp app/SketchEditor.h
     app/DragHandle.cpp app/DragHandle.h
     app/TimelineWidget.cpp app/TimelineWidget.h
     app/OcctViewWidget.cpp app/OcctViewWidget.h

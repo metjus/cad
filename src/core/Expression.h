@@ -30,4 +30,8 @@ std::set<std::string> referencedIdentifiers(const std::string& text);
 
 bool isValidIdentifier(const std::string& name);
 
+// Replaces the identifier `from` by `to` wherever it appears as a whole name
+// (not inside longer names or number units).
+std::string renameIdentifier(const std::string& text, const std::string& from, const std::string& to);
+
 } // namespace hcad
