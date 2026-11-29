@@ -1,4 +1,5 @@
 #include "document/Document.h"
+#include <cmath>
 #include "core/Expression.h"
 #include "document/Features.h"
 #include "mesh/MeshIO.h"
@@ -184,6 +185,32 @@ void buildDemoDocument(Document& doc) {
   (void)surf;
   doc.addFeature(std::make_unique<ControlPointEditFeature>("CPEdit1", "Surface1", 2, 1, "0", "0", "15 mm"));
   doc.addFeature(std::make_unique<ControlPointEditFeature>("CPEdit2", "CPEdit1", 2, 2, "0", "0", "15 mm"));
+}
+
+std::string ReferenceImage::calibrate(double au, double av, double bu, double bv, double realMm) {
+  const double d = std::hypot(bu - au, bv - av);
+  if (d < 1e-6) return "Pick two different points";
+  if (!(realMm > 0)) return "The real distance must be bigger than 0";
+  const double k = realMm / d;
+  centerU = au + (centerU - au) * k;
+  centerV = av + (centerV - av) * k;
+  width *= k;
+  return {};
+}
+
+ReferenceImage* Document::image(const std::string& id) {
+  for (auto& im : images_)
+    if (im.id == id) return &im;
+  return nullptr;
+}
+
+std::string Document::nextImageId() const {
+  for (int i = 1;; ++i) {
+    const std::string id = "Image" + std::to_string(i);
+    bool used = false;
+    for (const auto& im : images_) used = used || im.id == id;
+    if (!used) return id;
+  }
 }
 
 } // namespace hcad::doc

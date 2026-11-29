@@ -13,6 +13,8 @@
 #include <GProp_GProps.hxx>
 
 #include <QApplication>
+#include <QImage>
+#include <QSlider>
 #include <QDoubleSpinBox>
 #include <QComboBox>
 #include <QLineEdit>
@@ -593,6 +595,42 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       w->commands().trigger("inspect.section");
       pres = w->scene().bodyPresentation(mb);
       r.check(!w->sectionOn() && (pres->ClipPlanes().IsNull() || pres->ClipPlanes()->Size() == 0), "closing the section shows the whole body");
+
+      // ---- reference picture: insert, opacity, calibrate with real clicks
+      w->newEmptyProject(false);
+      r.settle();
+      {
+        QImage pic(400, 300, QImage::Format_RGB32);
+        pic.fill(QColor(245, 240, 225));
+        QPainter pp(&pic);
+        pp.setPen(QPen(QColor(40, 60, 140), 6));
+        pp.drawEllipse(QPoint(200, 150), 110, 110);
+        pp.drawLine(20, 280, 380, 280);
+        pp.end();
+        const QString picPath = QDir::temp().filePath("hcad_smoke_picture.png");
+        pic.save(picPath);
+        r.check(w->importImageFile(picPath, kernel::SketchPlane::XY, 80).isEmpty(), "insert a reference picture on XY (80 mm wide)");
+      }
+      w->commands().trigger("view.top");
+      w->viewport()->fitAll();
+      r.settle();
+      if (auto* op = w->findChild<QSlider*>("imageOpacity")) op->setValue(70);
+      r.check(std::abs(w->document().images()[0].opacity - 0.7) < 1e-9, "opacity slider sets 70 %");
+      w->startImageCalibration("Image1");
+      click(10, 5);
+      click(70, 5);
+      r.check(!w->calibrating(), "calibration ends after two clicks on the picture");
+      r.check(w->calibrateImage("Image1", gp_Pnt2d(10, 5), gp_Pnt2d(70, 5), 120).isEmpty() &&
+                std::abs(w->document().images()[0].width - 160) < 1e-9,
+              "60 mm on the picture calibrated to 120 mm doubles its size");
+      w->viewport()->fitAll();
+      const std::string tsk = w->startSketch(kernel::SketchPlane::XY);
+      w->commands().trigger("sketch.circle");
+      w->sketchMode()->clickAt(70, 55); // traces the circle in the picture
+      w->sketchMode()->clickAt(114, 55);
+      r.settle();
+      r.shot("23_reference_picture");
+      w->finishSketch();
     }
     std::printf("SMOKE TEST %s (%d failure(s))\n", r.failures ? "FAILED" : "PASSED", r.failures);
     QApplication::exit(r.failures ? 1 : 0);

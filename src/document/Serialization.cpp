@@ -204,6 +204,33 @@ bool meshFromJson(const json& j, MeshReference& m, std::string& err) {
   return true;
 }
 
+// ---------------------------------------------------------------- images
+json imageToJson(const ReferenceImage& im, bool withData) {
+  json j{{"id", im.id}, {"name", im.name}, {"pixelWidth", im.pixelWidth}, {"pixelHeight", im.pixelHeight},
+         {"plane", kernel::toString(im.plane)}, {"offset", im.offset}, {"centerU", im.centerU}, {"centerV", im.centerV},
+         {"width", im.width}, {"opacity", im.opacity}, {"visible", im.visible}};
+  if (withData && im.data) j["data"] = toBase64(im.data->data(), im.data->size());
+  return j;
+}
+
+bool imageFromJson(const json& j, ReferenceImage& im, std::string& err) {
+  im.id = j.value("id", "");
+  im.name = j.value("name", "");
+  im.pixelWidth = j.value("pixelWidth", 0);
+  im.pixelHeight = j.value("pixelHeight", 0);
+  if (!kernel::sketchPlaneFromString(j.value("plane", "XY"), im.plane)) { err = "Image " + im.id + ": unknown plane"; return false; }
+  im.offset = j.value("offset", 0.0);
+  im.centerU = j.value("centerU", 0.0);
+  im.centerV = j.value("centerV", 0.0);
+  im.width = j.value("width", 100.0);
+  im.opacity = j.value("opacity", 0.5);
+  im.visible = j.value("visible", true);
+  auto buf = std::make_shared<std::vector<unsigned char>>();
+  if (!fromBase64(j.value("data", ""), *buf) || buf->empty()) { err = "Image " + im.id + ": picture data is damaged"; return false; }
+  im.data = std::move(buf);
+  return true;
+}
+
 json documentToJson(const Document& doc, bool includeMeshes, const std::string& appVersion) {
   json j;
   j["format"] = kFormatName;
@@ -220,6 +247,11 @@ json documentToJson(const Document& doc, bool includeMeshes, const std::string& 
   json meshes = json::array();
   for (const auto& m : doc.meshes()) meshes.push_back(meshToJson(m, includeMeshes));
   j["meshes"] = meshes;
+  if (!doc.images().empty()) {
+    json images = json::array();
+    for (const auto& im : doc.images()) images.push_back(imageToJson(im, includeMeshes));
+    j["images"] = images;
+  }
   return j;
 }
 
@@ -249,6 +281,12 @@ std::string documentFromJson(Document& out, const json& j, bool readMeshes) {
       std::string err;
       if (!meshFromJson(jm, m, err)) return err;
       doc.meshes().push_back(std::move(m));
+    }
+    for (const auto& ji : j.value("images", json::array())) {
+      ReferenceImage im;
+      std::string err;
+      if (!imageFromJson(ji, im, err)) return err;
+      doc.images().push_back(std::move(im));
     }
   }
   out = std::move(doc);
@@ -298,7 +336,7 @@ std::string loadProject(Document& doc, const std::filesystem::path& path) {
 
 // ---------------------------------------------------------------- undo
 DocumentSnapshot takeSnapshot(const Document& doc, std::string label) {
-  return {toJsonText(doc, false), doc.meshes(), std::move(label)};
+  return {toJsonText(doc, false), doc.meshes(), doc.images(), std::move(label)};
 }
 
 std::string restoreSnapshot(Document& doc, const DocumentSnapshot& s) {
@@ -307,6 +345,7 @@ std::string restoreSnapshot(Document& doc, const DocumentSnapshot& s) {
     auto err = documentFromJson(tmp, json::parse(s.json), false);
     if (!err.empty()) return err;
     tmp.meshes() = s.meshes;
+    tmp.images() = s.images;
     doc = std::move(tmp);
     return {};
   } catch (const std::exception& e) {

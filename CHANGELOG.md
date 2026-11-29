@@ -1,36 +1,23 @@
 # Changelog
 
-## 0.2.7-alpha — unreleased
+## 0.3.0-alpha — unreleased
 
-Inspect tools.
+Phase 3 alpha: one build with everything below. Built in internal steps
+0.2.4 to 0.2.7, which were not handed out separately.
 
-- Inspect > Measure (M) opens a Measure panel that follows the selection.
-  One item: point position, edge length (radius and diameter for arcs),
-  face area (radius for cylinders, normal for flat faces), body volume and
-  area. Two items (Shift+click the second): minimum distance with its X/Y/Z
-  parts, drawn as a dashed line with the value in the view, and the angle
-  between two flat faces or two straight edges.
-- Inspect > Section View (Ctrl+Shift+C) cuts the view with the XY, XZ or YZ
-  plane at an offset; the cut faces are filled in orange. Only the view is
-  cut, the model stays as it is.
+### Sketches and export
 
-## 0.2.6-alpha — unreleased
+- Sketch shapes that touch or overlap now work: the sketch is split into
+  regions, and regions that share an edge become one face. Nested shapes
+  still make holes.
+- File > Export STL… writes the selected bodies (or all bodies when nothing
+  is selected) for 3D printing, with Low / Medium / High quality and binary
+  or ASCII output. The last choice is remembered.
+- File > Export STEP… writes exact B-Rep geometry (AP214, millimetres) for
+  other CAD applications.
+- Sketches and mesh references are never exported.
 
-More ways to make solids from a sketch.
-
-- Extrude has a Direction: One Side, Symmetric (Distance to both sides) or
-  Two Sides (a second distance for the other side). It can be changed
-  later in Properties.
-- Create > Revolve… (Shift+R) turns the sketch profiles about the sketch's
-  horizontal or vertical axis, by any angle up to 360 degrees, as a new body
-  or joined with / cut from a body. A profile that touches or crosses the
-  axis is rejected with a clear message.
-- Angles accept "deg" (e.g. "90 deg").
-- Project format 3 (older versions refuse files that use these features).
-
-## 0.2.5-alpha — unreleased
-
-Editing sketches in the viewport.
+### Editing sketches in the viewport
 
 - New Select tool in the sketch toolbar. Esc leaves a drawing tool for
   Select; Esc again with nothing selected finishes the sketch. An existing
@@ -46,19 +33,40 @@ Editing sketches in the viewport.
   status bar says to change them in Properties.
 - Double-click a sketch in the model to edit it.
 
-## 0.2.4-alpha — unreleased
+### Extrude directions and Revolve
 
-First Phase 3 (alpha) step.
+- Extrude has a Direction: One Side, Symmetric (Distance to both sides) or
+  Two Sides (a second distance for the other side). It can be changed
+  later in Properties.
+- Create > Revolve… (Shift+R) turns the sketch profiles about the sketch's
+  horizontal or vertical axis, by any angle up to 360 degrees, as a new body
+  or joined with / cut from a body. A profile that touches or crosses the
+  axis is rejected with a clear message.
+- Angles accept "deg" (e.g. "90 deg").
+- Project format 3 (older versions refuse files that use these features).
 
-- Sketch shapes that touch or overlap now work: the sketch is split into
-  regions, and regions that share an edge become one face. Nested shapes
-  still make holes.
-- File > Export STL… writes the selected bodies (or all bodies when nothing
-  is selected) for 3D printing, with Low / Medium / High quality and binary
-  or ASCII output. The last choice is remembered.
-- File > Export STEP… writes exact B-Rep geometry (AP214, millimetres) for
-  other CAD applications.
-- Sketches and mesh references are never exported.
+### Measure and section
+
+- Inspect > Measure (M) opens a Measure panel that follows the selection.
+  One item: point position, edge length (radius and diameter for arcs),
+  face area (radius for cylinders, normal for flat faces), body volume and
+  area. Two items (Shift+click the second): minimum distance with its X/Y/Z
+  parts, drawn as a dashed line with the value in the view, and the angle
+  between two flat faces or two straight edges.
+- Inspect > Section View (Ctrl+Shift+C) cuts the view with the XY, XZ or YZ
+  plane at an offset; the cut faces are filled in orange. Only the view is
+  cut, the model stays as it is.
+
+### Reference pictures
+
+- File > Insert Reference Picture… puts a PNG or JPEG on the XY, XZ or YZ
+  plane to trace over. Its lower-left corner starts on the origin, 100 mm
+  wide; the height follows the picture.
+- Properties: plane, offset, centre, width, opacity slider, visible, Delete.
+- Calibrate…: click two points on the picture whose real distance you know
+  and type that distance; the picture is scaled about the first point.
+- Pictures are saved inside the project, take part in undo, are never
+  selectable as geometry and are never exported.
 
 ## 0.2.3-alpha — unreleased
 

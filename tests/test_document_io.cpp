@@ -247,3 +247,40 @@ TEST(DocumentIO, ExtrudeDirectionsAndRevolveRoundTrip) {
   EXPECT_EQ(rv->param("Angle")->expression, "180 deg");
   EXPECT_NEAR(volume(e.feature("Revolve1")), volume(d.feature("Revolve1")), 1e-6);
 }
+
+TEST(DocumentIO, ReferenceImagesRoundTripAndCalibrate) {
+  Document d;
+  ReferenceImage im;
+  im.id = d.nextImageId();
+  im.name = "plan.png";
+  im.data = std::make_shared<std::vector<unsigned char>>(std::vector<unsigned char>{0x89, 'P', 'N', 'G', 1, 2, 3});
+  im.pixelWidth = 400;
+  im.pixelHeight = 200;
+  im.plane = kernel::SketchPlane::XZ;
+  im.width = 100;
+  d.images().push_back(im);
+  EXPECT_EQ(d.nextImageId(), "Image2");
+  ReferenceImage* p = d.image("Image1");
+  ASSERT_NE(p, nullptr);
+  EXPECT_DOUBLE_EQ(p->height(), 50);
+  // Two points 20 mm apart on the picture are really 50 mm apart.
+  EXPECT_EQ(p->calibrate(10, 0, 30, 0, 50), "");
+  EXPECT_DOUBLE_EQ(p->width, 250);
+  EXPECT_DOUBLE_EQ(p->centerU, 10 + (0 - 10) * 2.5);
+  EXPECT_NE(p->calibrate(1, 1, 1, 1, 5), "");
+  EXPECT_NE(p->calibrate(0, 0, 1, 0, 0), "");
+
+  UndoStack undo;
+  undo.record(d, "Opacity");
+  d.image("Image1")->opacity = 0.9;
+  ASSERT_TRUE(undo.undo(d));
+  EXPECT_DOUBLE_EQ(d.image("Image1")->opacity, 0.5);
+
+  const std::string text = toJsonText(d, true);
+  Document e;
+  ASSERT_EQ(fromJsonText(e, text), "");
+  ASSERT_EQ(e.images().size(), 1u);
+  EXPECT_EQ(e.images()[0].plane, kernel::SketchPlane::XZ);
+  EXPECT_DOUBLE_EQ(e.images()[0].width, 250);
+  EXPECT_EQ(*e.images()[0].data, *d.images()[0].data);
+}

@@ -1,5 +1,6 @@
 #pragma once
 #include "document/Feature.h"
+#include "kernel/Sketch.h"
 #include "document/ParameterTable.h"
 #include "mesh/MeshAnalysis.h"
 #include "mesh/TriMesh.h"
@@ -19,6 +20,29 @@ struct MeshReference {
   std::shared_ptr<const mesh::TriMesh> mesh; // immutable, shared with undo snapshots
   mesh::MeshReport report;
   bool visible = true;
+};
+
+// A picture placed on a plane to trace over (like a canvas). It is display
+// data only and never becomes CAD geometry. The picture file is stored as
+// is (PNG / JPEG bytes); the app decodes it and reports its pixel size.
+struct ReferenceImage {
+  std::string id;   // Image1, Image2 ...
+  std::string name; // file name it came from
+  std::shared_ptr<const std::vector<unsigned char>> data; // shared with undo snapshots
+  int pixelWidth = 0;
+  int pixelHeight = 0;
+  kernel::SketchPlane plane = kernel::SketchPlane::XY;
+  double offset = 0;   // along the plane normal, mm
+  double centerU = 0;  // centre in plane coordinates, mm
+  double centerV = 0;
+  double width = 100;  // mm; height follows the picture's aspect ratio
+  double opacity = 0.5; // 0 = invisible, 1 = solid
+  bool visible = true;
+
+  double height() const { return pixelWidth > 0 ? width * pixelHeight / pixelWidth : width; }
+  // Scales the picture about point `a` so that a..b measures `realMm`
+  // (points in plane coordinates). Returns an error text.
+  std::string calibrate(double au, double av, double bu, double bv, double realMm);
 };
 
 struct RecomputeReport {
@@ -73,6 +97,11 @@ public:
   // visible bodies/surfaces of the document.
   std::vector<const Feature*> tipFeatures() const;
 
+  std::vector<ReferenceImage>& images() { return images_; }
+  const std::vector<ReferenceImage>& images() const { return images_; }
+  ReferenceImage* image(const std::string& id);
+  std::string nextImageId() const;
+
   std::vector<MeshReference>& meshes() { return meshes_; }
   const std::vector<MeshReference>& meshes() const { return meshes_; }
   // Returns error text, empty on success.
@@ -82,6 +111,7 @@ private:
   ParameterTable params_;
   std::vector<std::unique_ptr<Feature>> features_;
   std::vector<MeshReference> meshes_;
+  std::vector<ReferenceImage> images_;
   int rollback_ = -1;
 };
 

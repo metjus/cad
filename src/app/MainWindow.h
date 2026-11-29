@@ -6,6 +6,7 @@
 #include "app/SceneSync.h"
 
 #include <Graphic3d_Camera.hxx>
+#include <gp_Pnt2d.hxx>
 #include <Graphic3d_ClipPlane.hxx>
 #include "kernel/Measure.h"
 #include <functional>
@@ -14,6 +15,7 @@
 #include "document/Features.h"
 #include "document/Serialization.h"
 
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <memory>
 
@@ -33,6 +35,9 @@ class QMenu;
 class QToolBar;
 
 class QDoubleSpinBox;
+class QVBoxLayout;
+class QFormLayout;
+class QGroupBox;
 class QCheckBox;
 class QComboBox;
 class QLabel;
@@ -44,6 +49,7 @@ class CommandPalette;
 class SketchMode;
 class DragHandle;
 class SketchEditor;
+class ImageCalibrateTool;
 class TimelineWidget;
 
 class MainWindow : public QMainWindow {
@@ -98,6 +104,16 @@ public:
   // Section view: plane 0 = XY, 1 = XZ, 2 = YZ; `offset` along its normal.
   void setSection(bool on, int plane = 0, double offset = 0, bool flip = false);
   bool sectionOn() const { return sectionOn_; }
+
+  // ---- Reference pictures
+  QString importImageFile(const QString& path, kernel::SketchPlane plane, double widthMm = 100);
+  QString calibrateImage(const std::string& id, const gp_Pnt2d& a, const gp_Pnt2d& b, double realMm);
+  void startImageCalibration(const std::string& id);
+  void endImageCalibration(const QString& message);
+  bool calibrating() const { return calibrateTool_ != nullptr; }
+  void showImage(const std::string& id);
+  void deleteImage(const std::string& id);
+  QString fmtLength(double mm) const;
   QString projectPath() const { return filePath_; }
   QStringList recentFiles() const;
   // Offers autosaved work of a session that did not end normally. Returns
@@ -168,7 +184,6 @@ private:
   void onViewportSelection();
   void onParameterEdited(int row, int column);
   void importMeshDialog();
-  QString fmtLength(double mm) const;
 
   bool maybeSave();
   void openDialog();
@@ -256,6 +271,17 @@ private:
   std::vector<Handle(AIS_InteractiveObject)> measureGraphics_;
   Handle(Graphic3d_ClipPlane) sectionPlane_;
   bool sectionOn_ = false;
+  void refreshScene();
+  void importImageDialog();
+  void buildImageBox(QVBoxLayout* pv);
+  void editImage(const std::string& id, const QString& what, const std::function<void(doc::ReferenceImage&)>& change);
+  QGroupBox* imageBox_ = nullptr;
+  QFormLayout* imageForm_ = nullptr;
+  std::string currentImage_;
+  QString lastImageEdit_;
+  QElapsedTimer imageEditClock_;
+  ImageCalibrateTool* calibrateTool_ = nullptr; // owned; see endImageCalibration
+  void destroyCalibrationTool();
   std::string handleFeature_, handleKey_;
   std::function<void(const QString&)> handleSync_; // updates the editor's text field
   bool handleGeometry(const std::string& featureId, gp_Pnt& base, gp_Dir& dir, std::string& key, double& min) const;

@@ -166,6 +166,7 @@ ICONS = {
         p("M15.5 7L14.5 17.5M9.5 11.5L20.5 13M10 6L20 18M15.5 7L20.5 13M9.5 11.5L14.5 17.5", THIN) +
         p("M2 12h5M4.5 9.5L7 12l-2.5 2.5"),
     "file-import-step": Block(15, 4.5, 6, 3.5, 7).outline() + p("M2 12h5M4.5 9.5L7 12l-2.5 2.5"),
+    "insert-image": p("M3 5h18v14H3Z") + p("M3 16l5-5 4 4 3-3 6 6") + p("M16 9.5a1.5 1.5 0 1 0 0.01 0", THIN),
     "file-export": Block(9, 4.5, 6, 3.5, 7).outline() + p("M16 12h6M19.5 9.5L22 12l-2.5 2.5"),
     "file-preferences": gear(),
     "file-quit": p("M13 4H5v16h8") + p("M10 12h11M18 9l3 3-3 3"),

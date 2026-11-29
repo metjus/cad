@@ -559,6 +559,7 @@ void MainWindow::editSketch(const std::string& id) {
   auto* s = dynamic_cast<doc::SketchFeature*>(doc_.feature(id));
   if (!s) return;
   if (inSketch()) finishSketch();
+  endImageCalibration({});
   // Like editing any earlier step: the model is shown as it was at the
   // sketch; the marker goes back to where it was when the sketch is done.
   sketchSavedActive_ = doc_.activeCount();

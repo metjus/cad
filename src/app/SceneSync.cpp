@@ -5,6 +5,16 @@
 #include "document/Features.h"
 
 #include <AIS_PointCloud.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <Graphic3d_AspectFillArea3d.hxx>
+#include <Graphic3d_Texture2Dmanual.hxx>
+#include <Image_PixMap.hxx>
+#include <Standard_Failure.hxx>
+#include <TopoDS_Face.hxx>
+#include <gp_Pln.hxx>
+#include <QImage>
+#include <algorithm>
+#include <cstring>
 #include <AIS_Triangulation.hxx>
 #include <Graphic3d_ArrayOfPoints.hxx>
 #include <Graphic3d_MaterialAspect.hxx>
@@ -98,13 +108,61 @@ void SceneSync::rebuild(const doc::Document& doc) {
     shade->SetColor(rgb(150, 120, 210));
     shade->SetTransparency(meshTransparent_ ? 0.6f : 0.0f); // opaque by default (owner request)
     tri->Attributes()->SetShadingAspect(shade);
+    if (!clip_.IsNull()) tri->AddClipPlane(clip_);
     view_->markHelper(tri); // reference meshes are not CAD-selectable in Phase 0
     ctx->Display(tri, 0, -1, false);
     ctx->Deactivate(tri);
     owners_[tri.get()] = m.id;
   }
+  for (const auto& im : doc.images()) {
+    if (!im.visible || !im.data) continue;
+    Handle(Image_PixMap) pix = pixmapFor(im);
+    if (pix.IsNull()) continue;
+    const double w = im.width, h = im.height();
+    const gp_Ax3 frame = kernel::sketchFrame(im.plane, im.offset);
+    TopoDS_Face face;
+    try {
+      face = BRepBuilderAPI_MakeFace(gp_Pln(frame), im.centerU - w / 2, im.centerU + w / 2, im.centerV - h / 2, im.centerV + h / 2).Face();
+    } catch (const Standard_Failure&) {
+      continue;
+    }
+    Handle(AIS_Shape) ais = new AIS_Shape(face);
+    ais->SetColor(Quantity_NOC_WHITE);
+    ais->Attributes()->SetupOwnShadingAspect();
+    Handle(Graphic3d_AspectFillArea3d) asp = ais->Attributes()->ShadingAspect()->Aspect();
+    Handle(Graphic3d_Texture2Dmanual) tex = new Graphic3d_Texture2Dmanual(pix);
+    tex->EnableModulate();
+    asp->SetTextureMap(tex);
+    asp->SetTextureMapOn();
+    asp->SetShadingModel(Graphic3d_TypeOfShadingModel_Unlit);
+    asp->SetPolygonOffsets(Aspect_POM_Fill, 1.0f, 2.0f); // stays behind sketches drawn on the same plane
+    ais->SetTransparency(1.0 - std::clamp(im.opacity, 0.0, 1.0));
+    view_->markHelper(ais); // a picture is never CAD geometry
+    ctx->Display(ais, AIS_Shaded, -1, false);
+    ctx->Deactivate(ais);
+  }
   view_->redraw();
   view_->endBatch();
+}
+
+Handle(Image_PixMap) SceneSync::pixmapFor(const doc::ReferenceImage& im) {
+  auto it = pixmaps_.find(im.data.get());
+  if (it != pixmaps_.end()) return it->second.second;
+  QImage q = QImage::fromData(im.data->data(), static_cast<int>(im.data->size()));
+  Handle(Image_PixMap) pix;
+  if (!q.isNull()) {
+    if (q.width() > 4096 || q.height() > 4096) q = q.scaled(4096, 4096, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    // Row order as in the file; OCCT maps texture row 0 to the face's top.
+    q = q.convertToFormat(QImage::Format_RGBA8888);
+    pix = new Image_PixMap();
+    if (pix->InitTrash(Image_Format_RGBA, q.width(), q.height())) {
+      for (int y = 0; y < q.height(); ++y) std::memcpy(pix->ChangeRow(y), q.constScanLine(y), static_cast<size_t>(q.width()) * 4);
+    } else {
+      pix.Nullify();
+    }
+  }
+  pixmaps_[im.data.get()] = {im.data, pix}; // keeps the bytes alive, so the key stays unique
+  return pix;
 }
 
 const std::string* SceneSync::featureOf(const Handle(AIS_InteractiveObject)& obj) const {

@@ -14,6 +14,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QFileInfo>
 #include <QMenuBar>
 #include <QSettings>
@@ -528,6 +529,54 @@ TEST(MainWindow, MeasureAndSectionCommands) {
   EXPECT_TRUE(w.sectionOn());
   w.setSection(false);
   EXPECT_FALSE(w.sectionOn());
+}
+
+TEST(MainWindow, ReferencePictureInsertCalibrateUndoSave) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  const QString dir = QDir::temp().filePath("hcad_ui_image");
+  QDir().mkpath(dir);
+  QImage pic(200, 100, QImage::Format_RGB32);
+  pic.fill(Qt::white);
+  ASSERT_TRUE(pic.save(dir + "/plan.png"));
+  QFile junk(dir + "/junk.png");
+  ASSERT_TRUE(junk.open(QIODevice::WriteOnly));
+  junk.write("not a picture");
+  junk.close();
+  EXPECT_NE(w.importImageFile(dir + "/junk.png", hcad::kernel::SketchPlane::XY), "");
+  EXPECT_TRUE(w.document().images().empty());
+
+  ASSERT_EQ(w.importImageFile(dir + "/plan.png", hcad::kernel::SketchPlane::XZ, 100), "");
+  ASSERT_EQ(w.document().images().size(), 1u);
+  const auto& im = w.document().images()[0];
+  EXPECT_EQ(im.pixelWidth, 200);
+  EXPECT_DOUBLE_EQ(im.height(), 50);
+  EXPECT_DOUBLE_EQ(im.centerU, 50); // lower-left corner on the origin
+  EXPECT_TRUE(w.isModified());
+
+  // 10 mm on the picture are really 25 mm.
+  EXPECT_EQ(w.calibrateImage("Image1", gp_Pnt2d(0, 0), gp_Pnt2d(10, 0), 25), "");
+  EXPECT_DOUBLE_EQ(w.document().images()[0].width, 250);
+  EXPECT_NE(w.calibrateImage("Image1", gp_Pnt2d(0, 0), gp_Pnt2d(0, 0), 25), "");
+  ASSERT_TRUE(w.undo());
+  EXPECT_DOUBLE_EQ(w.document().images()[0].width, 100);
+  ASSERT_TRUE(w.redo());
+
+  const QString path = dir + "/with_picture.hcad";
+  ASSERT_TRUE(w.saveProjectTo(path));
+  w.newEmptyProject(false);
+  EXPECT_TRUE(w.document().images().empty());
+  ASSERT_TRUE(w.openProjectFile(path));
+  ASSERT_EQ(w.document().images().size(), 1u);
+  EXPECT_DOUBLE_EQ(w.document().images()[0].width, 250);
+  EXPECT_EQ(w.document().images()[0].plane, hcad::kernel::SketchPlane::XZ);
+  // A picture is never exported.
+  EXPECT_TRUE(w.exportBodyIds().empty());
+  w.deleteImage("Image1");
+  EXPECT_TRUE(w.document().images().empty());
+  ASSERT_TRUE(w.undo());
+  EXPECT_EQ(w.document().images().size(), 1u);
+  QDir(dir).removeRecursively();
 }
 
 TEST(MainWindow, UndoRedoAndUnsavedChanges) {

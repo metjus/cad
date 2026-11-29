@@ -66,6 +66,7 @@ if(HCAD_BUILD_APP)
     app/MainWindowProject.cpp
     app/MainWindowExport.cpp
     app/MainWindowInspect.cpp
+    app/MainWindowImage.cpp
     app/CrashHandler.cpp app/CrashHandler.h
     app/SketchMode.cpp app/SketchMode.h
     app/SketchEditor.cpp app/SketchEditor.h

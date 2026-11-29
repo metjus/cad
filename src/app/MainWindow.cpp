@@ -150,6 +150,7 @@ MainWindow::~MainWindow() {
     if (d) disconnect(d, nullptr, commands_, nullptr);
   if (measureDock_) disconnect(measureDock_, nullptr, this, nullptr);
   if (sectionDock_) disconnect(sectionDock_, nullptr, this, nullptr);
+  destroyCalibrationTool();
   if (sketch_) view_->setTool(nullptr);
 }
 
@@ -245,6 +246,7 @@ void MainWindow::buildUi() {
     const QString id = item->data(0, Qt::UserRole).toString();
     const QString kind = item->data(0, Qt::UserRole + 1).toString();
     if (kind == "mesh") showMesh(id.toStdString());
+    else if (kind == "image") showImage(id.toStdString());
     else if (!id.isEmpty()) showFeature(id.toStdString());
   });
 
@@ -273,6 +275,7 @@ void MainWindow::buildUi() {
   ml->addWidget(meshInfo_);
   pv->addWidget(meshBox_);
   meshBox_->hide();
+  buildImageBox(pv);
 
   auto* paramBox = new QGroupBox("Parameters");
   auto* pl = new QVBoxLayout(paramBox);
@@ -430,6 +433,11 @@ void MainWindow::registerCommands() {
          QKeySequence("Ctrl+E"), "file-example", false, [this] { openExampleProject(); }});
   c.add({"file.importMesh", "Import Mesh Reference…", "Import an STL or OBJ scan as reference data (kept separate from CAD geometry)", "File",
          QKeySequence("Ctrl+I"), "file-import-mesh", false, [this] { importMeshDialog(); }});
+  CommandDef img{"file.insertImage", "Insert Reference Picture…",
+                 "Put a picture (PNG/JPEG) on a plane to trace over; set its opacity and calibrate its real size", "File", {},
+                 "insert-image", false, [this] { importImageDialog(); }};
+  img.enabled = [this] { return !inSketch(); };
+  c.add(std::move(img));
   CommandDef exStl{"file.exportStl", "Export STL…", "Write the selected bodies (or all bodies) as an STL mesh for 3D printing", "File",
                    QKeySequence("Ctrl+Shift+E"), "file-export", false, [this] { exportDialog(ExportFormat::Stl); }};
   exStl.enabled = [this] { return !inSketch() && !exportBodyIds().empty(); };
@@ -626,7 +634,7 @@ void MainWindow::buildMenus() {
   addAll(file, {"file.new", "file.open"});
   recentMenu_ = file->addMenu("Open Recent");
   recentMenu_->setObjectName("recentMenu");
-  addAll(file, {"file.save", "file.saveAs", "", "file.openExample", "", "file.importMesh", "file.exportStl", "file.exportStep", "", "file.preferences", "", "file.quit"});
+  addAll(file, {"file.save", "file.saveAs", "", "file.openExample", "", "file.importMesh", "file.insertImage", "file.exportStl", "file.exportStep", "", "file.preferences", "", "file.quit"});
   rebuildRecentMenu();
   addAll(menuBar()->addMenu("&Edit"), {"edit.undo", "edit.redo", "", "edit.deleteStep", "edit.suppress", "", "edit.rollToEnd",
                                        "edit.deleteAfterMarker"});
@@ -802,6 +810,13 @@ int MainWindow::recomputeAndRefresh() {
   if (sketch_ && sketch_->active()) sketch_->redisplay();
   if (sketchEdit_ && inSketch()) sketchEdit_->redisplay();
   refreshHandle();
+  if (imageBox_ && imageBox_->isVisible()) {
+    if (doc_.image(currentImage_)) showImage(currentImage_);
+    else {
+      imageBox_->hide();
+      featureBox_->show();
+    }
+  }
   updateTitle();
   commands_->refreshStates();
   return restored;
@@ -868,6 +883,14 @@ void MainWindow::refreshProjectTree() {
     it->setData(0, Qt::UserRole, QString::fromStdString(f->id()));
     it->setToolTip(0, QString::fromStdString(f->summary()));
   }
+  if (!doc_.images().empty()) {
+    auto* images = new QTreeWidgetItem(project_, {"Reference Pictures"});
+    for (const auto& im : doc_.images()) {
+      auto* it = new QTreeWidgetItem(images, {QString("%1 (%2)").arg(QString::fromStdString(im.name), QString::fromStdString(im.id))});
+      it->setData(0, Qt::UserRole, QString::fromStdString(im.id));
+      it->setData(0, Qt::UserRole + 1, "image");
+    }
+  }
   for (const auto& m : doc_.meshes()) {
     auto* it = new QTreeWidgetItem(meshes, {QString("%1 (%2)").arg(QString::fromStdString(m.mesh->name), QString::fromStdString(m.id))});
     it->setData(0, Qt::UserRole, QString::fromStdString(m.id));
@@ -881,6 +904,7 @@ void MainWindow::showFeature(const std::string& id) {
   if (timeline_) timeline_->setCurrent(QString::fromStdString(id));
   commands_->refreshStates();
   meshBox_->hide();
+  if (imageBox_) imageBox_->hide();
   featureBox_->show();
   refreshProperties();
 }
@@ -889,6 +913,7 @@ void MainWindow::showMesh(const std::string& id) {
   for (const auto& m : doc_.meshes()) {
     if (m.id != id) continue;
     featureBox_->hide();
+    if (imageBox_) imageBox_->hide();
     meshBox_->show();
     meshInfo_->setPlainText(QString("Source: %1\nFormat: %2\n\n%3\n\nThis is polygon reference data. It is kept unchanged and is not an "
                                     "editable CAD solid. Reconstruction to CAD is planned for Phase 6.")
@@ -1090,6 +1115,7 @@ void MainWindow::onViewportSelection() {
   if (!doc_.feature(owner)) owner = r.featureId;
   currentFeature_ = owner;
   meshBox_->hide();
+  if (imageBox_) imageBox_->hide();
   featureBox_->show();
   refreshProperties();
 }

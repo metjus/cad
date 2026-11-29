@@ -1,5 +1,6 @@
 #pragma once
 #include <Graphic3d_ClipPlane.hxx>
+#include <Image_PixMap.hxx>
 #include "document/Document.h"
 
 #include <AIS_InteractiveObject.hxx>
@@ -53,6 +54,8 @@ private:
   bool meshTransparent_ = false;
   std::string activeSketch_;
   Handle(Graphic3d_ClipPlane) clip_;
+  Handle(Image_PixMap) pixmapFor(const doc::ReferenceImage& im);
+  std::map<const void*, std::pair<std::shared_ptr<const std::vector<unsigned char>>, Handle(Image_PixMap)>> pixmaps_;
 };
 
 } // namespace hcad::app
