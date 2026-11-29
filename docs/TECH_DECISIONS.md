@@ -101,6 +101,30 @@ sketch) in Phase 3. libslvs is excluded because the product is commercial
 (owner decision 2026-11-27); D-Cubed stays the paid fallback if PlaneGCS
 proves insufficient.
 
+**Deviation (2026-11-29, Phase 4): own solver shipped instead of PlaneGCS.**
+Extracting PlaneGCS needs Boost and Eigen plus FreeCAD glue code, and LGPL
+static linking would force relinkable object files in the installer. For the
+alpha a small own solver was written (`src/core/ConstraintSolver.cpp`,
+about 300 lines, no new dependencies):
+
+- Damped Gauss-Newton with minimum-norm steps on all sketch values, so an
+  under-constrained shape moves as little as possible.
+- Degrees of freedom from the Jacobian rank; redundant and conflicting
+  constraints are found by a rank test before a new constraint is kept,
+  so a conflicting rule is refused with a message instead of breaking the
+  sketch.
+- The sketch is split into independent groups (variables connected through
+  equations) and each group is analysed and solved on its own.
+
+Benchmark (Linux, Release, 4-line rectangles with coincident, horizontal,
+vertical and two dimensions each): 100 lines / 200 constraints: adding all
+constraints one by one 0.76 s, full recompute 0.015 s; 200 lines / 400
+constraints: 5.9 s and 0.06 s (35 s before grouping). Good enough for the
+sketches of the alpha. The solver only sees variables and residual functions
+(`ConstraintSolver.h`), so PlaneGCS (or
+D-Cubed) can replace it later if real sketches show convergence problems.
+Status: **own solver accepted for alpha; revisit before 1.0.**
+
 ## ADR-006 NURBS strategy — Accepted
 
 See NURBS_ARCHITECTURE.md. Editable definition (degree, poles, weights, knots)
