@@ -35,6 +35,7 @@ namespace hcad::app {
 class CommandPalette;
 class SketchMode;
 class DragHandle;
+class SketchEditor;
 class TimelineWidget;
 
 class MainWindow : public QMainWindow {
@@ -105,6 +106,7 @@ public:
   void editSketch(const std::string& id);
   void finishSketch();
   bool inSketch() const;
+  SketchEditor* sketchEditor() const { return sketchEdit_; }
   std::string activeSketch() const { return sketchId_; }
   SketchMode* sketchMode() { return sketch_; }
   // Returns the new feature id, or empty with `error` set.
@@ -224,6 +226,7 @@ private:
   std::string sketchId_;
   int sketchSavedActive_ = -1;
   DragHandle* handle_ = nullptr;
+  SketchEditor* sketchEdit_ = nullptr;
   std::string handleFeature_, handleKey_;
   std::function<void(const QString&)> handleSync_; // updates the editor's text field
   bool handleGeometry(const std::string& featureId, gp_Pnt& base, gp_Dir& dir, std::string& key, double& min) const;

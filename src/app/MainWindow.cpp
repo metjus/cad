@@ -5,6 +5,7 @@
 #include "app/Logging.h"
 #include "app/PreferencesDialog.h"
 #include "app/SketchMode.h"
+#include "app/SketchEditor.h"
 #include "app/DragHandle.h"
 #include "app/TimelineWidget.h"
 #include "app/UpdateDialog.h"
@@ -335,6 +336,33 @@ void MainWindow::buildUi() {
     coordLabel_->setText(QString("Sketch  U %1  V %2").arg(fmtLength(u), fmtLength(v)));
   });
   connect(sketch_, &SketchMode::finishRequested, this, &MainWindow::finishSketch);
+  sketchEdit_ = new SketchEditor(view_, sketch_);
+  sketchEdit_->setSketchSource([this] { return dynamic_cast<doc::SketchFeature*>(doc_.feature(sketchId_)); });
+  sketchEdit_->setFormatter([this](double v) { return fmtLength(v); });
+  connect(sketchEdit_, &SketchEditor::aboutToChange, this, [this](const QString& what) { beginChange(what); });
+  connect(sketchEdit_, &SketchEditor::changed, this, [this] { recomputeAndRefresh(); });
+  connect(sketchEdit_, &SketchEditor::changeCancelled, this, [this] {
+    undo_.dropLast();
+    updateTitle();
+    commands_->refreshStates();
+  });
+  connect(sketchEdit_, &SketchEditor::statusText, this, [this](const QString& t) { statusBar()->showMessage(t, 8000); });
+  connect(sketch_, &SketchMode::toolChanged, this, [this](SketchMode::Tool t) {
+    sketchEdit_->setEnabled(inSketch() && t == SketchMode::Tool::None);
+    commands_->refreshStates();
+  });
+  connect(sketch_, &SketchMode::emptyClick, this, [this] { sketchEdit_->select({}); });
+  sketch_->setSelectKeys([this](int k) { return sketchEdit_->key(k); });
+  // Double-click on a sketch in the model opens it for editing.
+  connect(view_, &OcctViewWidget::doubleClicked, this, [this](const QPoint&) {
+    if (inSketch()) return;
+    for (const auto& r : selection_)
+      if (dynamic_cast<doc::SketchFeature*>(doc_.feature(r.featureId))) {
+        const std::string id = r.featureId;
+        QMetaObject::invokeMethod(this, [this, id] { editSketch(id); }, Qt::QueuedConnection);
+        return;
+      }
+  });
   auto num = [](double v) { return QString::number(v, 'g', 12).toStdString() + " mm"; };
   connect(sketch_, &SketchMode::rectangleDrawn, this, [this, num](double x, double y, double w, double h) {
     auto* s = dynamic_cast<doc::SketchFeature*>(doc_.feature(sketchId_));
@@ -460,6 +488,8 @@ void MainWindow::registerCommands() {
 
   // ---- Sketch tools (only while a sketch is open)
   const struct { const char* id; const char* text; const char* key; const char* icon; SketchMode::Tool t; const char* desc; } tools[] = {
+    {"sketch.select", "Select", "", "select-object", SketchMode::Tool::None,
+     "Select, move and reshape sketch shapes; click a dimension to type it (Esc also switches here)"},
     {"sketch.rectangle", "Rectangle", "R", "sketch-rectangle", SketchMode::Tool::Rectangle, "Draw a rectangle from two corners"},
     {"sketch.circle", "Circle", "C", "sketch-circle", SketchMode::Tool::Circle, "Draw a circle from its centre and a point on it"},
     {"sketch.polygon", "Polygon", "L", "sketch-line", SketchMode::Tool::Polygon,
@@ -467,7 +497,7 @@ void MainWindow::registerCommands() {
   };
   for (const auto& t : tools) {
     const SketchMode::Tool tool = t.t;
-    CommandDef d{t.id, t.text, t.desc, "Sketch", QKeySequence(t.key), t.icon, true, [this, tool] { sketch_->setTool(tool); }};
+    CommandDef d{t.id, t.text, t.desc, "Sketch", QKeySequence(QString(t.key)), t.icon, true, [this, tool] { sketch_->setTool(tool); }};
     d.enabled = [this] { return inSketch(); };
     d.checked = [this, tool] { return inSketch() && sketch_->tool() == tool; };
     c.add(std::move(d));
@@ -585,7 +615,7 @@ void MainWindow::buildMenus() {
   addAll(menuBar()->addMenu("&Edit"), {"edit.undo", "edit.redo", "", "edit.deleteStep", "edit.suppress", "", "edit.rollToEnd",
                                        "edit.deleteAfterMarker"});
   addAll(menuBar()->addMenu("&Create"), {"create.sketch", "create.extrude", "", "create.fillet", "create.chamfer"});
-  addAll(menuBar()->addMenu("S&ketch"), {"sketch.rectangle", "sketch.circle", "sketch.polygon", "", "sketch.finish"});
+  addAll(menuBar()->addMenu("S&ketch"), {"sketch.select", "sketch.rectangle", "sketch.circle", "sketch.polygon", "", "sketch.finish"});
   auto* select = menuBar()->addMenu("&Select");
   auto* modeGroup = new QActionGroup(this);
   for (const char* id : {"select.vertex", "select.edge", "select.face", "select.object"}) {
@@ -640,7 +670,7 @@ void MainWindow::buildToolbars() {
   sketchBar_->setIconSize(QSize(24, 24));
   sketchBar_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
   addToolBar(Qt::TopToolBarArea, sketchBar_);
-  for (const char* id : {"sketch.rectangle", "sketch.circle", "sketch.polygon"}) sketchBar_->addAction(c.action(id));
+  for (const char* id : {"sketch.select", "sketch.rectangle", "sketch.circle", "sketch.polygon"}) sketchBar_->addAction(c.action(id));
   sketchBar_->addSeparator();
   auto* snapLabel = new QLabel("  Snap ");
   snapLabel->setToolTip("Clicked points snap to this grid step. Hold Ctrl to place a point freely.");
@@ -753,6 +783,7 @@ int MainWindow::recomputeAndRefresh() {
   refreshTimeline();
   onViewportSelection();
   if (sketch_ && sketch_->active()) sketch_->redisplay();
+  if (sketchEdit_ && inSketch()) sketchEdit_->redisplay();
   refreshHandle();
   updateTitle();
   commands_->refreshStates();

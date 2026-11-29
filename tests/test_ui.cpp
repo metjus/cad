@@ -6,6 +6,7 @@
 #include "app/MainWindow.h"
 #include "app/Preferences.h"
 #include "app/SketchMode.h"
+#include "app/SketchEditor.h"
 #include "app/TimelineWidget.h"
 #include "app/UpdateService.h"
 #include "app/Version.h"
@@ -383,6 +384,104 @@ TEST(MainWindow, ExportsBodiesAsStlAndStep) {
   ASSERT_TRUE(step.open(QIODevice::ReadOnly));
   EXPECT_TRUE(step.read(64).startsWith("ISO-10303-21"));
   QDir(dir).removeRecursively();
+}
+
+TEST(SketchEditing, SelectMoveReshapeDeleteAndDimensions) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  const std::string sk = w.startSketch(hcad::kernel::SketchPlane::XY);
+  EXPECT_EQ(w.sketchMode()->tool(), SketchMode::Tool::Rectangle); // empty sketch opens for drawing
+  w.sketchMode()->clickAt(0, 0);
+  w.sketchMode()->clickAt(20, 10);
+  w.commands().trigger("sketch.circle");
+  w.sketchMode()->clickAt(50, 0);
+  w.sketchMode()->clickAt(55, 0);
+  auto sketch = [&] { return static_cast<const hcad::doc::SketchFeature*>(w.document().feature(sk)); };
+  SketchEditor* ed = w.sketchEditor();
+  EXPECT_FALSE(ed->enabled());
+
+  // Esc leaves the drawing tool for Select, where the editor is on.
+  EXPECT_TRUE(w.sketchMode()->toolKey(Qt::Key_Escape));
+  EXPECT_EQ(w.sketchMode()->tool(), SketchMode::Tool::None);
+  EXPECT_TRUE(ed->enabled());
+  EXPECT_TRUE(w.commands().action("sketch.select")->isChecked());
+
+  // Hit testing: outline, inside, nothing.
+  EXPECT_EQ(ed->entityAt(gp_Pnt2d(10, 0.2), 0.5), "R1");
+  EXPECT_EQ(ed->entityAt(gp_Pnt2d(5, 5), 0.5), "R1");
+  EXPECT_EQ(ed->entityAt(gp_Pnt2d(50, 1), 0.5), "C1");
+  EXPECT_EQ(ed->entityAt(gp_Pnt2d(30, 30), 0.5), "");
+
+  // Move the whole rectangle.
+  ASSERT_TRUE(ed->select("R1"));
+  EXPECT_EQ(ed->gripAt("R1", gp_Pnt2d(20.1, 10), 0.5), 2);
+  ASSERT_EQ(ed->beginDrag("R1", -1, gp_Pnt2d(5, 5)), "");
+  ed->dragTo(gp_Pnt2d(8, 9));
+  ed->endDrag();
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.X"), 3);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.Y"), 4);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.W"), 20);
+  ASSERT_TRUE(w.commands().trigger("edit.undo")); // one undo step per drag
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.X"), 0);
+
+  // Drag the top-right corner; the opposite corner stays put, also when the
+  // drag crosses it.
+  ASSERT_EQ(ed->beginDrag("R1", 2, gp_Pnt2d(20, 10)), "");
+  ed->dragTo(gp_Pnt2d(30, 25));
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.W"), 30);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.H"), 25);
+  ed->dragTo(gp_Pnt2d(-5, -6));
+  ed->endDrag();
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.X"), -5);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.Y"), -6);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.W"), 5);
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.H"), 6);
+  EXPECT_EQ(sketch()->status, hcad::doc::FeatureStatus::Ok) << sketch()->error;
+
+  // Circle: rim grip sets the diameter, centre grip moves it.
+  ASSERT_EQ(ed->beginDrag("C1", 1, gp_Pnt2d(55, 0)), "");
+  ed->dragTo(gp_Pnt2d(58, 0));
+  ed->endDrag();
+  EXPECT_DOUBLE_EQ(sketch()->value("C1.D"), 16);
+  ASSERT_EQ(ed->beginDrag("C1", 0, gp_Pnt2d(50, 0)), "");
+  ed->dragTo(gp_Pnt2d(60, 10));
+  ed->endDrag();
+  EXPECT_DOUBLE_EQ(sketch()->value("C1.X"), 60);
+  EXPECT_DOUBLE_EQ(sketch()->value("C1.D"), 16);
+
+  // Dimensions of the selected shape; typing a value or an expression.
+  ASSERT_TRUE(ed->select("R1"));
+  const auto dims = ed->dimensions();
+  ASSERT_EQ(dims.size(), 2u);
+  EXPECT_EQ(dims[0].key, "R1.W");
+  EXPECT_EQ(ed->editDimension("R1.W", "35"), "");
+  EXPECT_EQ(w.document().feature(sk)->param("R1.W")->expression, "35 mm");
+  EXPECT_EQ(ed->editDimension("R1.H", "4 mm * 3"), "");
+  EXPECT_DOUBLE_EQ(sketch()->value("R1.H"), 12);
+  const size_t undoDepth = w.undoStack().undoCount();
+  EXPECT_NE(ed->editDimension("R1.W", "-2"), ""); // rejected, value kept, no undo step
+  EXPECT_EQ(w.document().feature(sk)->param("R1.W")->expression, "35 mm");
+  EXPECT_EQ(w.undoStack().undoCount(), undoDepth);
+
+  // A value driven by an expression is not overwritten by dragging.
+  EXPECT_NE(ed->beginDrag("R1", 2, gp_Pnt2d(30, 6)), "");
+  EXPECT_FALSE(ed->dragging());
+  EXPECT_EQ(ed->beginDrag("R1", -1, gp_Pnt2d(0, 0)), ""); // moving only touches X and Y
+  ed->endDrag();
+
+  // Delete key removes the selected shape.
+  EXPECT_TRUE(w.sketchMode()->toolKey(Qt::Key_Delete));
+  EXPECT_EQ(sketch()->entities().size(), 1u);
+  EXPECT_EQ(ed->selected(), "");
+
+  // Esc with nothing selected finishes the sketch; editing it again opens in Select.
+  EXPECT_TRUE(w.sketchMode()->toolKey(Qt::Key_Escape));
+  EXPECT_FALSE(w.inSketch());
+  EXPECT_FALSE(ed->enabled());
+  w.editSketch(sk);
+  EXPECT_EQ(w.sketchMode()->tool(), SketchMode::Tool::None);
+  EXPECT_TRUE(ed->enabled());
+  w.finishSketch();
 }
 
 TEST(MainWindow, UndoRedoAndUnsavedChanges) {

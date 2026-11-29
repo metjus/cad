@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.5-alpha — unreleased
+
+Editing sketches in the viewport.
+
+- New Select tool in the sketch toolbar. Esc leaves a drawing tool for
+  Select; Esc again with nothing selected finishes the sketch. An existing
+  sketch opens in Select, an empty one in Rectangle.
+- Hover highlights a shape, click selects it. Drag a shape to move it, drag
+  a grip (rectangle corners, circle centre and rim, polygon corners) to
+  reshape it. Moves follow the snap step; Ctrl is free. Each drag is one
+  undo step.
+- The selected rectangle shows its width and height, a circle its
+  diameter. Click a dimension to type a value or an expression.
+- Delete or Backspace removes the selected shape.
+- Values driven by an expression are never overwritten by dragging; the
+  status bar says to change them in Properties.
+- Double-click a sketch in the model to edit it.
+
 ## 0.2.4-alpha — unreleased
 
 First Phase 3 (alpha) step.

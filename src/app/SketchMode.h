@@ -6,6 +6,7 @@
 #include <gp_Pnt2d.hxx>
 
 #include <QObject>
+#include <functional>
 #include <vector>
 
 namespace hcad::app {
@@ -47,6 +48,9 @@ public:
   // Same as clicking at the given sketch coordinates (for tests).
   void clickAt(double u, double v);
 
+  // Keys offered to the shape editor first while no drawing tool is active.
+  void setSelectKeys(std::function<bool(int)> f) { selectKeys_ = std::move(f); }
+
   void toolClick(const QPoint& px, Qt::KeyboardModifiers mods) override;
   void toolHover(const QPoint& px, Qt::KeyboardModifiers mods) override;
   bool toolKey(int key) override;
@@ -57,6 +61,8 @@ signals:
   void polygonDrawn(const std::vector<gp_Pnt2d>& corners);
   void cursorMoved(double u, double v);
   void finishRequested();
+  void toolChanged(SketchMode::Tool t);
+  void emptyClick(); // click on nothing while no drawing tool is active
   void statusText(const QString& text);
 
 private:
@@ -78,6 +84,7 @@ private:
   Handle(AIS_Shape) preview_;
   Handle(AIS_InteractiveObject) cross_;
   double snapStep_ = 1.0;
+  std::function<bool(int)> selectKeys_;
 };
 
 } // namespace hcad::app

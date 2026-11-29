@@ -125,6 +125,7 @@ signals:
   void viewOrientationChanged();
   void selectionChanged();
   void cursorModel(double x, double y, double z);
+  void doubleClicked(const QPoint& px); // left button, device pixels
 
 protected:
   void showEvent(QShowEvent*) override;
@@ -134,6 +135,7 @@ protected:
   void mouseReleaseEvent(QMouseEvent*) override;
   void mouseMoveEvent(QMouseEvent*) override;
   void wheelEvent(QWheelEvent*) override;
+  void mouseDoubleClickEvent(QMouseEvent*) override;
   void keyPressEvent(QKeyEvent*) override;
 
 private:

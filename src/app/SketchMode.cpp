@@ -46,10 +46,12 @@ void SketchMode::end() {
 }
 
 void SketchMode::setTool(Tool t) {
+  const bool changedTool = t != tool_;
   tool_ = t;
   points_.clear();
   updatePreview();
   emit statusText(hint());
+  if (changedTool) emit toolChanged(t);
 }
 
 QString SketchMode::hint() const {
@@ -60,7 +62,8 @@ QString SketchMode::hint() const {
     return points_.size() < 3 ? "Polygon: click the corners" : "Polygon: click the first corner or press Enter to close it";
   case Tool::None: break;
   }
-  return "Sketch: choose Rectangle (R), Circle (C) or Polygon (L). Ctrl+Enter finishes the sketch.";
+  return "Select: click a shape, drag it to move, drag its grips to reshape, click a dimension to type it, Delete removes it. "
+         "R / C / L draw, Ctrl+Enter finishes the sketch.";
 }
 
 bool SketchMode::toSketch(const QPoint& px, Qt::KeyboardModifiers mods, gp_Pnt2d& out) const {
@@ -88,7 +91,11 @@ void SketchMode::toolHover(const QPoint& px, Qt::KeyboardModifiers mods) {
 
 void SketchMode::toolClick(const QPoint& px, Qt::KeyboardModifiers mods) {
   gp_Pnt2d p;
-  if (!active_ || tool_ == Tool::None || !toSketch(px, mods, p)) return;
+  if (active_ && tool_ == Tool::None) {
+    emit emptyClick();
+    return;
+  }
+  if (!active_ || !toSketch(px, mods, p)) return;
   bool nearFirst = false;
   if (tool_ == Tool::Polygon && points_.size() >= 3) {
     const gp_Pln pln(frame_);
@@ -156,8 +163,12 @@ bool SketchMode::cancelCurrent() {
 
 bool SketchMode::toolKey(int key) {
   if (!active_) return false;
+  if (tool_ == Tool::None && selectKeys_ && selectKeys_(key)) return true;
   if (key == Qt::Key_Escape) {
-    if (!cancelCurrent()) emit finishRequested();
+    // Esc drops the shape in progress, then the drawing tool, then finishes.
+    if (cancelCurrent()) return true;
+    if (tool_ != Tool::None) setTool(Tool::None);
+    else emit finishRequested();
     return true;
   }
   if (key == Qt::Key_Return || key == Qt::Key_Enter) {

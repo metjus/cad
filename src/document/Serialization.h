@@ -39,6 +39,7 @@ public:
   // Call *before* changing the document. Clears the redo list.
   void record(const Document& before, std::string label);
   bool canUndo() const { return !undo_.empty(); }
+  size_t undoCount() const { return undo_.size(); }
   bool canRedo() const { return !redo_.empty(); }
   std::string undoLabel() const { return undo_.empty() ? std::string() : undo_.back().label; }
   std::string redoLabel() const { return redo_.empty() ? std::string() : redo_.back().label; }

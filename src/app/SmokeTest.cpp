@@ -4,6 +4,7 @@
 #include "app/PreferencesDialog.h"
 #include "app/WelcomeDialog.h"
 #include "app/SketchMode.h"
+#include "app/SketchEditor.h"
 #include "app/DragHandle.h"
 #include "app/TimelineWidget.h"
 #include "document/Features.h"
@@ -12,6 +13,8 @@
 #include <GProp_GProps.hxx>
 
 #include <QApplication>
+#include <QLineEdit>
+#include <QKeyEvent>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -432,6 +435,101 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       w->viewport()->fitAll();
       r.settle();
       r.shot("16_face_extrude");
+
+      // ---- 0.2.5: editing sketch shapes in the viewport with the mouse
+      w->newEmptyProject(false);
+      r.settle();
+      const std::string esk = w->startSketch(kernel::SketchPlane::XY);
+      r.settle();
+      {
+        Handle(Graphic3d_Camera) cam = w->viewport()->view()->Camera();
+        const gp_Vec shift(cam->Center(), gp_Pnt(30, 20, 0));
+        cam->SetEyeAndCenter(cam->Eye().Translated(shift), cam->Center().Translated(shift));
+        w->viewport()->view()->SetScale(4.0);
+      }
+      w->setSnapStep(1);
+      r.settle();
+      w->commands().trigger("sketch.rectangle");
+      click(0, 0);
+      click(40, 30);
+      const double dpr = w->viewport()->devicePixelRatioF();
+      auto sendMouse = [&](QEvent::Type type, const QPoint& px, Qt::MouseButton b, Qt::MouseButtons bs) {
+        const QPointF local(px.x() / dpr, px.y() / dpr);
+        QMouseEvent ev(type, local, w->viewport()->mapToGlobal(local), b, bs, Qt::NoModifier);
+        QApplication::sendEvent(w->viewport(), &ev);
+      };
+      auto mouseDrag = [&](const gp_Pnt& a, const gp_Pnt& b) {
+        const QPoint from = w->viewport()->project(a.X(), a.Y(), a.Z());
+        const QPoint to = w->viewport()->project(b.X(), b.Y(), b.Z());
+        sendMouse(QEvent::MouseMove, from, Qt::NoButton, Qt::NoButton);
+        sendMouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 6; ++i) sendMouse(QEvent::MouseMove, from + (to - from) * i / 6, Qt::NoButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        r.settle();
+      };
+      auto key = [&](int k) {
+        QKeyEvent ev(QEvent::KeyPress, k, Qt::NoModifier);
+        QApplication::sendEvent(w->viewport(), &ev);
+        r.settle();
+      };
+      key(Qt::Key_Escape);
+      r.check(w->sketchMode()->tool() == SketchMode::Tool::None && w->sketchEditor()->enabled() && w->inSketch(),
+              "Esc after drawing switches to Select and stays in the sketch");
+      auto* es = dynamic_cast<doc::SketchFeature*>(w->document().feature(esk));
+      click(20, 0.3); // on the bottom edge
+      r.check(w->sketchEditor()->selected() == "R1", "click on the rectangle selects it");
+      mouseDrag(gp_Pnt(40, 30, 0), gp_Pnt(50.3, 39.8, 0)); // top-right corner grip
+      es = dynamic_cast<doc::SketchFeature*>(w->document().feature(esk));
+      r.check(es && es->param("R1.W")->expression == "50 mm" && es->param("R1.H")->expression == "40 mm",
+              QString("dragging the corner resizes to 50 x 40 mm (%1 x %2)")
+                  .arg(es ? QString::fromStdString(es->param("R1.W")->expression) : "-",
+                       es ? QString::fromStdString(es->param("R1.H")->expression) : "-"));
+      mouseDrag(gp_Pnt(20, 20, 0), gp_Pnt(25.2, 20, 0)); // inside: move
+      es = dynamic_cast<doc::SketchFeature*>(w->document().feature(esk));
+      r.check(es && es->param("R1.X")->expression == "5 mm" && es->param("R1.Y")->expression == "0 mm",
+              QString("dragging the shape moves it by 5 mm (X %1)").arg(es ? QString::fromStdString(es->param("R1.X")->expression) : "-"));
+      r.check(w->sketchEditor()->dimensions().size() == 2, "the selected rectangle shows width and height");
+      r.shot("18_sketch_edit");
+      {
+        const QPoint lp = w->sketchEditor()->dimensionPixel(0);
+        sendMouse(QEvent::MouseMove, lp, Qt::NoButton, Qt::NoButton);
+        sendMouse(QEvent::MouseButtonPress, lp, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseButtonRelease, lp, Qt::LeftButton, Qt::NoButton);
+        r.settle();
+        QLineEdit* ed = nullptr;
+        for (QWidget* tw : QApplication::topLevelWidgets())
+          if (tw->objectName() == "dimensionEditor" && tw->isVisible()) ed = qobject_cast<QLineEdit*>(tw);
+        r.check(ed != nullptr, "clicking the width dimension opens a value field");
+        if (ed) {
+          r.shot("19_dimension_field");
+          ed->setText("70");
+          QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+          QApplication::sendEvent(ed, &enter);
+          r.settle();
+        }
+        es = dynamic_cast<doc::SketchFeature*>(w->document().feature(esk));
+        r.check(es && es->param("R1.W")->expression == "70 mm", "typing 70 sets the width to 70 mm");
+      }
+      key(Qt::Key_Delete);
+      es = dynamic_cast<doc::SketchFeature*>(w->document().feature(esk));
+      r.check(es && es->entities().empty(), "Delete removes the selected shape");
+      r.check(w->undo(), "undo the delete");
+      w->finishSketch();
+      w->setSelectionMode(SelectionMode::Object);
+      r.settle();
+      {
+        const QPoint px = w->viewport()->project(30, 15, 0);
+        sendMouse(QEvent::MouseMove, px, Qt::NoButton, Qt::NoButton);
+        sendMouse(QEvent::MouseButtonPress, px, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseButtonRelease, px, Qt::LeftButton, Qt::NoButton);
+        sendMouse(QEvent::MouseButtonDblClick, px, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseButtonRelease, px, Qt::LeftButton, Qt::NoButton);
+        r.settle();
+        r.settle();
+      }
+      r.check(w->inSketch() && w->activeSketch() == esk && w->sketchMode()->tool() == SketchMode::Tool::None,
+              "double-click on a sketch in the model opens it for editing");
+      w->finishSketch();
     }
     std::printf("SMOKE TEST %s (%d failure(s))\n", r.failures ? "FAILED" : "PASSED", r.failures);
     QApplication::exit(r.failures ? 1 : 0);

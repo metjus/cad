@@ -3,6 +3,7 @@
 #include "app/AppPaths.h"
 #include "app/Icons.h"
 #include "app/MainWindow.h"
+#include "app/SketchEditor.h"
 #include "app/DragHandle.h"
 #include "app/SketchMode.h"
 #include "app/TimelineWidget.h"
@@ -569,6 +570,8 @@ void MainWindow::editSketch(const std::string& id) {
   const gp_Ax3 frame = s->frame();
   if (view_->isReady()) sketchCamera_ = view_->cameraCopy();
   sketch_->begin(frame);
+  // An existing sketch opens for editing; an empty one for drawing.
+  if (!s->entities().empty()) sketch_->setTool(SketchMode::Tool::None);
   if (s->onFace()) view_->lookAlong(frame.Direction(), frame.YDirection(), true);
   else view_->setStandardView(viewFor(s->plane), true);
   sketchBar_->show();
@@ -580,6 +583,7 @@ void MainWindow::editSketch(const std::string& id) {
 
 void MainWindow::finishSketch() {
   if (!inSketch()) return;
+  sketchEdit_->clear();
   sketch_->end();
   sketchBar_->hide();
   const std::string id = sketchId_;

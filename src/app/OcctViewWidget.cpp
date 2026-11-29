@@ -569,6 +569,14 @@ void OcctViewWidget::mouseReleaseEvent(QMouseEvent* e) {
   }
 }
 
+void OcctViewWidget::mouseDoubleClickEvent(QMouseEvent* e) {
+  // Qt sends press, release, double-click, release: the first click already
+  // picked. Treat the double-click as a press too so drags keep working.
+  mousePressEvent(e);
+  if (e->button() == Qt::LeftButton && !(e->modifiers() & Qt::AltModifier) && drag_ == Drag::None)
+    emit doubleClicked(toPixels(e->position()));
+}
+
 void OcctViewWidget::wheelEvent(QWheelEvent* e) {
   if (view_.IsNull()) return;
   const QPoint p = toPixels(e->position());
