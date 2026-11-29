@@ -213,7 +213,12 @@ bool UpdateService::velopackEnabled() {
 
 void UpdateService::runStartupHooks(int argc, char** argv) {
 #ifdef HCAD_WITH_VELOPACK
-  vpkc_app_set_args(argv, static_cast<size_t>(argc));
+  // Velopack reads the process arguments itself (skipping the program name).
+  // Do not pass argv via vpkc_app_set_args: it expects the list WITHOUT the
+  // program name, so passing argv hid --veloapp-install and friends and the
+  // app then rejected them as unknown options.
+  (void)argc;
+  (void)argv;
   vpkc_app_run(nullptr);
 #else
   (void)argc;

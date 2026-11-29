@@ -33,6 +33,12 @@ public:
   void nameFace(const std::string& name, const TopoDS_Face& face);
   const std::vector<std::pair<std::string, TopoDS_Face>>& namedFaces() const { return faces_; }
 
+  // Explicit edge names. Only used for sketch profiles (planar faces whose
+  // boundary edges have no second adjacent face); solids name edges by their
+  // adjacent faces.
+  void nameEdge(const std::string& name, const TopoDS_Shape& edge);
+  const std::vector<std::pair<std::string, TopoDS_Shape>>& namedEdges() const { return edges_; }
+
   // Persistent reference string for a face, edge or vertex of this shape.
   std::optional<std::string> nameOf(const TopoDS_Shape& sub) const;
 
@@ -46,12 +52,17 @@ public:
   static NamedShape propagate(const NamedShape& input, BRepBuilderAPI_MakeShape& op,
                               const std::string& generatorTag);
 
+  // Names of a multi-input operation (booleans): face names of every input
+  // are carried over through Modified / IsDeleted. Nothing is generated.
+  static NamedShape merge(const std::vector<const NamedShape*>& inputs, BRepBuilderAPI_MakeShape& op);
+
 private:
   std::optional<std::string> faceName(const TopoDS_Shape& face) const;
   std::vector<std::string> adjacentFaceNames(const TopoDS_Shape& sub) const;
 
   TopoDS_Shape shape_;
   std::vector<std::pair<std::string, TopoDS_Face>> faces_;
+  std::vector<std::pair<std::string, TopoDS_Shape>> edges_;
 };
 
 } // namespace hcad::kernel

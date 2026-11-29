@@ -4,12 +4,9 @@
 
 namespace hcad::app {
 
-enum class NavigationStyle { Blender, Cad };
-
 // Typed access to persisted user preferences (QSettings). Kept outside the
 // install directory, preserved across updates.
 struct Preferences {
-  NavigationStyle navigation = NavigationStyle::Blender;
   LengthUnit units = LengthUnit::Millimetre;
   bool showWelcome = true;
   bool welcomeCompleted = false;

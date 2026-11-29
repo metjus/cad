@@ -1,0 +1,358 @@
+#include "kernel/Sketch.h"
+#include "kernel/ShapeInfo.h"
+
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRep_Builder.hxx>
+#include <ElSLib.hxx>
+#include <Precision.hxx>
+#include <Standard_Failure.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Pln.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+
+namespace hcad::kernel {
+
+const char* toString(SketchPlane p) {
+  switch (p) {
+  case SketchPlane::XY: return "XY";
+  case SketchPlane::XZ: return "XZ";
+  case SketchPlane::YZ: return "YZ";
+  }
+  return "XY";
+}
+
+bool sketchPlaneFromString(const std::string& s, SketchPlane& out) {
+  if (s == "XY") { out = SketchPlane::XY; return true; }
+  if (s == "XZ") { out = SketchPlane::XZ; return true; }
+  if (s == "YZ") { out = SketchPlane::YZ; return true; }
+  return false;
+}
+
+gp_Ax3 sketchFrame(SketchPlane plane, double offset) {
+  switch (plane) {
+  case SketchPlane::XZ:
+    return gp_Ax3(gp_Pnt(0, -offset, 0), gp_Dir(0, -1, 0), gp_Dir(1, 0, 0)); // v = +Z
+  case SketchPlane::YZ:
+    return gp_Ax3(gp_Pnt(offset, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0)); // v = +Z
+  case SketchPlane::XY:
+  default:
+    return gp_Ax3(gp_Pnt(0, 0, offset), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0));
+  }
+}
+
+namespace {
+
+constexpr double kTol = 1e-6;
+
+double signedArea(const std::vector<gp_Pnt2d>& p) {
+  double a = 0;
+  for (size_t i = 0; i < p.size(); ++i) {
+    const gp_Pnt2d& q = p[i];
+    const gp_Pnt2d& r = p[(i + 1) % p.size()];
+    a += q.X() * r.Y() - r.X() * q.Y();
+  }
+  return a / 2;
+}
+
+double cross(const gp_Pnt2d& o, const gp_Pnt2d& a, const gp_Pnt2d& b) {
+  return (a.X() - o.X()) * (b.Y() - o.Y()) - (a.Y() - o.Y()) * (b.X() - o.X());
+}
+
+bool segmentsTouch(const gp_Pnt2d& a, const gp_Pnt2d& b, const gp_Pnt2d& c, const gp_Pnt2d& d) {
+  const double d1 = cross(c, d, a), d2 = cross(c, d, b), d3 = cross(a, b, c), d4 = cross(a, b, d);
+  if (((d1 > kTol && d2 < -kTol) || (d1 < -kTol && d2 > kTol)) &&
+      ((d3 > kTol && d4 < -kTol) || (d3 < -kTol && d4 > kTol)))
+    return true;
+  auto onSeg = [](const gp_Pnt2d& p, const gp_Pnt2d& q, const gp_Pnt2d& x, double c) {
+    return std::abs(c) <= kTol && x.X() >= std::min(p.X(), q.X()) - kTol && x.X() <= std::max(p.X(), q.X()) + kTol &&
+           x.Y() >= std::min(p.Y(), q.Y()) - kTol && x.Y() <= std::max(p.Y(), q.Y()) + kTol;
+  };
+  return onSeg(c, d, a, d1) || onSeg(c, d, b, d2) || onSeg(a, b, c, d3) || onSeg(a, b, d, d4);
+}
+
+double segmentDistance(const gp_Pnt2d& p, const gp_Pnt2d& a, const gp_Pnt2d& b) {
+  const gp_Vec2d ab(a, b), ap(a, p);
+  const double len2 = ab.SquareMagnitude();
+  double t = len2 > 0 ? ap.Dot(ab) / len2 : 0;
+  t = std::clamp(t, 0.0, 1.0);
+  const gp_Pnt2d q(a.X() + t * ab.X(), a.Y() + t * ab.Y());
+  return p.Distance(q);
+}
+
+// Is point p strictly inside profile `pr`?
+bool inside(const Profile2D& pr, const gp_Pnt2d& p) {
+  if (pr.kind == Profile2D::Kind::Circle) return p.Distance(pr.center) < pr.radius - kTol;
+  bool in = false;
+  const auto& v = pr.points;
+  for (size_t i = 0, j = v.size() - 1; i < v.size(); j = i++) {
+    if ((v[i].Y() > p.Y()) != (v[j].Y() > p.Y()) &&
+        p.X() < (v[j].X() - v[i].X()) * (p.Y() - v[i].Y()) / (v[j].Y() - v[i].Y()) + v[i].X())
+      in = !in;
+  }
+  return in;
+}
+
+gp_Pnt2d samplePoint(const Profile2D& pr) {
+  if (pr.kind == Profile2D::Kind::Circle) return gp_Pnt2d(pr.center.X() + pr.radius, pr.center.Y());
+  return pr.points.front();
+}
+
+// Do the boundaries of two profiles cross or touch?
+bool boundariesTouch(const Profile2D& a, const Profile2D& b) {
+  using K = Profile2D::Kind;
+  if (a.kind == K::Circle && b.kind == K::Circle) {
+    const double d = a.center.Distance(b.center);
+    return d <= a.radius + b.radius + kTol && d >= std::abs(a.radius - b.radius) - kTol;
+  }
+  if (a.kind == K::Circle || b.kind == K::Circle) {
+    const Profile2D& c = a.kind == K::Circle ? a : b;
+    const Profile2D& p = a.kind == K::Circle ? b : a;
+    // The circle boundary meets the polygon iff some side passes within r of
+    // the centre while not lying completely inside the circle.
+    for (size_t i = 0; i < p.points.size(); ++i) {
+      const gp_Pnt2d& s = p.points[i];
+      const gp_Pnt2d& e = p.points[(i + 1) % p.points.size()];
+      const double dmin = segmentDistance(c.center, s, e);
+      const double dmax = std::max(c.center.Distance(s), c.center.Distance(e));
+      if (dmin <= c.radius + kTol && dmax >= c.radius - kTol) return true;
+    }
+    return false;
+  }
+  for (size_t i = 0; i < a.points.size(); ++i)
+    for (size_t j = 0; j < b.points.size(); ++j)
+      if (segmentsTouch(a.points[i], a.points[(i + 1) % a.points.size()], b.points[j],
+                        b.points[(j + 1) % b.points.size()]))
+        return true;
+  return false;
+}
+
+std::string checkProfile(const Profile2D& pr) {
+  if (pr.name.empty()) return "Sketch profile without a name";
+  if (pr.kind == Profile2D::Kind::Circle) {
+    if (!(pr.radius > kTol)) return "Circle " + pr.name + " needs a positive diameter";
+    return {};
+  }
+  const auto& p = pr.points;
+  if (p.size() < 3) return "Profile " + pr.name + " needs at least three corners";
+  for (size_t i = 0; i < p.size(); ++i)
+    if (p[i].Distance(p[(i + 1) % p.size()]) <= kTol) return "Profile " + pr.name + " has a side of zero length";
+  if (std::abs(signedArea(p)) <= kTol) return "Profile " + pr.name + " has no area";
+  // Non-adjacent sides must not touch (self-intersection).
+  const size_t n = p.size();
+  for (size_t i = 0; i < n; ++i)
+    for (size_t j = i + 2; j < n; ++j) {
+      if (i == 0 && j == n - 1) continue; // adjacent through the closing side
+      if (segmentsTouch(p[i], p[(i + 1) % n], p[j], p[(j + 1) % n]))
+        return "Profile " + pr.name + " crosses itself";
+    }
+  return {};
+}
+
+struct BuiltWire {
+  TopoDS_Wire wire;
+  bool ccw = true; // orientation of the wire in sketch coordinates
+};
+
+BuiltWire buildWire(const Profile2D& pr, const gp_Ax3& frame, NamedShape& names) {
+  BuiltWire out;
+  const gp_Pln pln(frame);
+  if (pr.kind == Profile2D::Kind::Circle) {
+    const gp_Pnt c = ElSLib::Value(pr.center.X(), pr.center.Y(), pln);
+    const gp_Circ circ(gp_Ax2(c, frame.Direction(), frame.XDirection()), pr.radius);
+    TopoDS_Edge e = BRepBuilderAPI_MakeEdge(circ);
+    names.nameEdge(pr.name + ".1", e);
+    out.wire = BRepBuilderAPI_MakeWire(e);
+    out.ccw = true;
+    return out;
+  }
+  std::vector<TopoDS_Vertex> verts;
+  for (const auto& p : pr.points) verts.push_back(BRepBuilderAPI_MakeVertex(ElSLib::Value(p.X(), p.Y(), pln)));
+  BRepBuilderAPI_MakeWire mw;
+  for (size_t i = 0; i < verts.size(); ++i) {
+    TopoDS_Edge e = BRepBuilderAPI_MakeEdge(verts[i], verts[(i + 1) % verts.size()]);
+    names.nameEdge(pr.name + "." + std::to_string(i + 1), e);
+    mw.Add(e);
+  }
+  out.wire = mw.Wire();
+  out.ccw = signedArea(pr.points) > 0;
+  return out;
+}
+
+// Same shape, same names, different root (e.g. a compound unwrapped to its
+// only solid).
+NamedShape rebase(const NamedShape& in, const TopoDS_Shape& root) {
+  NamedShape out(root);
+  TopTools_IndexedMapOfShape fs, es;
+  TopExp::MapShapes(root, TopAbs_FACE, fs);
+  TopExp::MapShapes(root, TopAbs_EDGE, es);
+  for (const auto& [n, f] : in.namedFaces()) if (fs.Contains(f)) out.nameFace(n, f);
+  for (const auto& [n, e] : in.namedEdges()) if (es.Contains(e)) out.nameEdge(n, e);
+  return out;
+}
+
+TopoDS_Shape unwrapSingleSolid(const TopoDS_Shape& s) {
+  if (s.ShapeType() != TopAbs_COMPOUND) return s;
+  int solids = 0;
+  TopoDS_Shape only;
+  for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) { ++solids; only = ex.Current(); }
+  int children = 0;
+  for (TopoDS_Iterator it(s); it.More(); it.Next()) ++children;
+  return solids == 1 && children == 1 ? only : s;
+}
+
+std::string profilePart(const std::string& faceName) {
+  const auto dot = faceName.find('.');
+  return dot == std::string::npos ? faceName : faceName.substr(dot + 1);
+}
+
+} // namespace
+
+OpResult makeSketchFaces(SketchPlane plane, double offset, const std::vector<Profile2D>& profiles, const std::string& tag) {
+  OpResult r;
+  if (profiles.empty()) { r.error = "The sketch has no closed profiles"; return r; }
+  for (const auto& p : profiles) {
+    if (auto err = checkProfile(p); !err.empty()) { r.error = err; return r; }
+  }
+  for (size_t i = 0; i < profiles.size(); ++i)
+    for (size_t j = i + 1; j < profiles.size(); ++j) {
+      if (profiles[i].name == profiles[j].name) { r.error = "Duplicate profile name " + profiles[i].name; return r; }
+      if (boundariesTouch(profiles[i], profiles[j])) {
+        r.error = "Profiles " + profiles[i].name + " and " + profiles[j].name + " cross or touch";
+        return r;
+      }
+    }
+
+  // Containment: depth = number of profiles a profile lies in. Even depth is
+  // material (outer boundary of a face), odd depth is a hole in the
+  // innermost profile containing it.
+  const size_t n = profiles.size();
+  std::vector<int> depth(n, 0), parent(n, -1);
+  for (size_t i = 0; i < n; ++i) {
+    const gp_Pnt2d s = samplePoint(profiles[i]);
+    for (size_t j = 0; j < n; ++j)
+      if (i != j && inside(profiles[j], s)) ++depth[i];
+  }
+  for (size_t i = 0; i < n; ++i) {
+    const gp_Pnt2d s = samplePoint(profiles[i]);
+    for (size_t j = 0; j < n; ++j)
+      if (i != j && depth[j] == depth[i] - 1 && inside(profiles[j], s)) parent[i] = int(j);
+  }
+
+  try {
+    const gp_Ax3 frame = sketchFrame(plane, offset);
+    const gp_Pln pln(frame);
+    NamedShape names;
+    std::vector<BuiltWire> wires;
+    for (const auto& p : profiles) wires.push_back(buildWire(p, frame, names));
+
+    BRep_Builder bb;
+    TopoDS_Compound comp;
+    bb.MakeCompound(comp);
+    std::vector<std::pair<std::string, TopoDS_Face>> faces;
+    for (size_t i = 0; i < n; ++i) {
+      if (depth[i] % 2) continue;
+      TopoDS_Wire outer = wires[i].wire;
+      if (!wires[i].ccw) outer.Reverse();
+      BRepBuilderAPI_MakeFace mf(pln, outer, true);
+      for (size_t j = 0; j < n; ++j) {
+        if (parent[j] != int(i) || depth[j] % 2 == 0) continue;
+        TopoDS_Wire hole = wires[j].wire;
+        if (wires[j].ccw) hole.Reverse();
+        mf.Add(hole);
+      }
+      if (!mf.IsDone()) { r.error = "Could not build a face from profile " + profiles[i].name; return r; }
+      TopoDS_Face f = mf.Face();
+      if (!BRepCheck_Analyzer(f).IsValid()) { r.error = "Profile " + profiles[i].name + " gives an invalid face"; return r; }
+      faces.emplace_back(tag + "." + profiles[i].name, f);
+      bb.Add(comp, f);
+    }
+    const TopoDS_Shape root = faces.size() == 1 ? TopoDS_Shape(faces.front().second) : TopoDS_Shape(comp);
+    r.shape = rebase(names, root);
+    for (const auto& [nm, f] : faces) r.shape.nameFace(nm, f);
+  } catch (const Standard_Failure& e) {
+    r.error = std::string("Kernel exception: ") + e.GetMessageString();
+  }
+  return r;
+}
+
+OpResult extrudeFaces(const NamedShape& sketch, const gp_Dir& normal, double distance, const std::string& tag) {
+  OpResult r;
+  if (sketch.isNull() || sketch.namedFaces().empty()) { r.error = "The sketch has no closed profiles"; return r; }
+  if (std::abs(distance) <= Precision::Confusion()) { r.error = "Extrude distance must not be zero"; return r; }
+  try {
+    BRepPrimAPI_MakePrism mk(sketch.shape(), gp_Vec(normal) * distance);
+    mk.Build();
+    if (!mk.IsDone()) { r.error = "OCCT failed to extrude the sketch"; return r; }
+    const TopoDS_Shape root = unwrapSingleSolid(mk.Shape());
+    NamedShape out(root);
+    for (const auto& [name, face] : sketch.namedFaces()) {
+      const std::string prof = profilePart(name);
+      const TopoDS_Shape first = mk.FirstShape(face), last = mk.LastShape(face);
+      if (!first.IsNull() && first.ShapeType() == TopAbs_FACE) out.nameFace(tag + ".Start." + prof, TopoDS::Face(first));
+      if (!last.IsNull() && last.ShapeType() == TopAbs_FACE) out.nameFace(tag + ".End." + prof, TopoDS::Face(last));
+    }
+    for (const auto& [name, edge] : sketch.namedEdges()) {
+      const TopTools_ListOfShape& gen = mk.Generated(edge);
+      int k = 0;
+      for (TopTools_ListOfShape::Iterator it(gen); it.More(); it.Next(), ++k) {
+        if (it.Value().ShapeType() != TopAbs_FACE) continue;
+        std::string nm = tag + "." + name;
+        if (gen.Extent() > 1) nm += "#" + std::to_string(k + 1);
+        out.nameFace(nm, TopoDS::Face(it.Value()));
+      }
+    }
+    if (!isValidSolid(root)) { r.error = "Extrude produced an invalid solid"; return r; }
+    r.shape = out;
+  } catch (const Standard_Failure& e) {
+    r.error = std::string("Kernel exception: ") + e.GetMessageString();
+  }
+  return r;
+}
+
+OpResult combine(const NamedShape& target, const NamedShape& tool, BooleanOp op) {
+  OpResult r;
+  if (target.isNull()) { r.error = "No target body"; return r; }
+  if (tool.isNull()) { r.error = "No tool body"; return r; }
+  try {
+    std::unique_ptr<BRepAlgoAPI_BooleanOperation> mk;
+    switch (op) {
+    case BooleanOp::Join: mk = std::make_unique<BRepAlgoAPI_Fuse>(target.shape(), tool.shape()); break;
+    case BooleanOp::Cut: mk = std::make_unique<BRepAlgoAPI_Cut>(target.shape(), tool.shape()); break;
+    case BooleanOp::Intersect: mk = std::make_unique<BRepAlgoAPI_Common>(target.shape(), tool.shape()); break;
+    }
+    if (!mk->IsDone() || mk->HasErrors()) { r.error = "Boolean operation failed"; return r; }
+    mk->SimplifyResult(true, true);
+    NamedShape merged = NamedShape::merge({&target, &tool}, *mk);
+    TopTools_IndexedMapOfShape solids;
+    TopExp::MapShapes(merged.shape(), TopAbs_SOLID, solids);
+    if (solids.IsEmpty()) {
+      r.error = op == BooleanOp::Cut ? "Cut removes the whole body" : "The bodies do not overlap";
+      return r;
+    }
+    if (!isValidSolid(merged.shape())) { r.error = "Boolean operation produced an invalid solid"; return r; }
+    r.shape = rebase(merged, unwrapSingleSolid(merged.shape()));
+  } catch (const Standard_Failure& e) {
+    r.error = std::string("Kernel exception: ") + e.GetMessageString();
+  }
+  return r;
+}
+
+} // namespace hcad::kernel

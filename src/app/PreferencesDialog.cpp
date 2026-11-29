@@ -22,11 +22,6 @@ PreferencesDialog::PreferencesDialog(const Preferences& p, QWidget* parent) : QD
 
   auto* general = new QGroupBox("General");
   auto* gf = new QFormLayout(general);
-  nav_ = new QComboBox;
-  nav_->addItem("Blender-style (MMB orbit, Shift+MMB pan)");
-  nav_->addItem("CAD-style (MMB pan, Shift+MMB orbit)");
-  nav_->setCurrentIndex(p.navigation == NavigationStyle::Cad ? 1 : 0);
-  gf->addRow("Navigation", nav_);
   units_ = new QComboBox;
   units_->addItems({"Millimetres", "Inches"});
   units_->setCurrentIndex(p.units == LengthUnit::Inch ? 1 : 0);
@@ -76,7 +71,6 @@ PreferencesDialog::PreferencesDialog(const Preferences& p, QWidget* parent) : QD
 }
 
 Preferences PreferencesDialog::result(Preferences p) const {
-  p.navigation = nav_->currentIndex() == 1 ? NavigationStyle::Cad : NavigationStyle::Blender;
   p.units = units_->currentIndex() == 1 ? LengthUnit::Inch : LengthUnit::Millimetre;
   p.showWelcome = welcome_->isChecked();
   p.checkUpdatesOnStartup = checkUpdates_->isChecked();

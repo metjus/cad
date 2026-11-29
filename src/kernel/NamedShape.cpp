@@ -16,6 +16,10 @@ void NamedShape::nameFace(const std::string& name, const TopoDS_Face& face) {
   faces_.emplace_back(name, face);
 }
 
+void NamedShape::nameEdge(const std::string& name, const TopoDS_Shape& edge) {
+  edges_.emplace_back(name, edge);
+}
+
 std::optional<std::string> NamedShape::faceName(const TopoDS_Shape& face) const {
   for (const auto& [n, f] : faces_)
     if (f.IsSame(face)) return n;
@@ -53,6 +57,9 @@ std::optional<std::string> NamedShape::nameOf(const TopoDS_Shape& sub) const {
   case TopAbs_FACE:
     return faceName(sub);
   case TopAbs_EDGE:
+    for (const auto& [n, e] : edges_)
+      if (e.IsSame(sub)) return n;
+    [[fallthrough]];
   case TopAbs_VERTEX: {
     auto names = adjacentFaceNames(sub);
     if (names.empty() || std::find(names.begin(), names.end(), "?") != names.end()) return std::nullopt;
@@ -68,6 +75,7 @@ std::optional<TopoDS_Shape> NamedShape::resolve(const std::string& ref) const {
   // Face names are matched first: generated faces may contain parentheses
   // themselves (e.g. "Chamfer1.Edge(Box1.Front|Box1.Top)").
   for (const auto& [n, f] : faces_) if (n == ref) return TopoDS_Shape(f);
+  for (const auto& [n, e] : edges_) if (n == ref) return e;
   auto open = ref.find('(');
   if (open == std::string::npos) return std::nullopt;
   const std::string kind = ref.substr(0, open);
@@ -93,6 +101,35 @@ size_t NamedShape::unnamedFaceCount() const {
   TopExp::MapShapes(shape_, TopAbs_FACE, fs);
   for (int i = 1; i <= fs.Extent(); ++i) if (!faceName(fs(i))) ++n;
   return n;
+}
+
+namespace {
+void carryFaceNames(const NamedShape& in, BRepBuilderAPI_MakeShape& op, const TopTools_IndexedMapOfShape& resultFaces,
+                    NamedShape& out) {
+  for (const auto& [name, face] : in.namedFaces()) {
+    if (op.IsDeleted(face)) continue;
+    const TopTools_ListOfShape& mod = op.Modified(face);
+    if (mod.IsEmpty()) {
+      if (resultFaces.Contains(face)) out.nameFace(name, face);
+      continue;
+    }
+    int k = 0;
+    for (TopTools_ListOfShape::Iterator it(mod); it.More(); it.Next(), ++k) {
+      if (it.Value().ShapeType() != TopAbs_FACE || !resultFaces.Contains(it.Value())) continue;
+      // A face split into several pieces keeps its name plus a piece index.
+      out.nameFace(mod.Extent() == 1 ? name : name + "#" + std::to_string(k + 1), TopoDS::Face(it.Value()));
+    }
+  }
+}
+} // namespace
+
+NamedShape NamedShape::merge(const std::vector<const NamedShape*>& inputs, BRepBuilderAPI_MakeShape& op) {
+  NamedShape out(op.Shape());
+  TopTools_IndexedMapOfShape resultFaces;
+  TopExp::MapShapes(out.shape_, TopAbs_FACE, resultFaces);
+  for (const NamedShape* in : inputs)
+    if (in) carryFaceNames(*in, op, resultFaces, out);
+  return out;
 }
 
 NamedShape NamedShape::propagate(const NamedShape& in, BRepBuilderAPI_MakeShape& op, const std::string& tag) {

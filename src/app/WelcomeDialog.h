@@ -20,8 +20,6 @@ public:
   Start start() const { return start_; }
 
 private:
-  QRadioButton* blender_;
-  QRadioButton* cad_;
   QRadioButton* mm_;
   QRadioButton* inch_;
   QCheckBox* showAgain_;

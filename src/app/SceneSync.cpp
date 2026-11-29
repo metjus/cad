@@ -2,6 +2,7 @@
 #include "app/OcctViewWidget.h"
 #include "kernel/MeshBridge.h"
 #include "kernel/Nurbs.h"
+#include "document/Features.h"
 
 #include <AIS_PointCloud.hxx>
 #include <AIS_Triangulation.hxx>
@@ -26,7 +27,8 @@ void SceneSync::rebuild(const doc::Document& doc) {
   auto ctx = view_->context();
   ctx->RemoveAll(false);
   view_->clearHelpers();
-  view_->setViewCubeVisible(view_->viewCubeVisible()); // re-add overlay
+  view_->setViewCubeVisible(view_->viewCubeVisible()); // re-add overlays
+  view_->setAxesVisible(view_->axesVisible());
   owners_.clear();
   bodies_.clear();
 
@@ -34,8 +36,15 @@ void SceneSync::rebuild(const doc::Document& doc) {
     if (f->result.body.isNull()) continue;
     Handle(AIS_Shape) ais = new AIS_Shape(f->result.body.shape());
     const bool isSurface = f->result.nurbs.has_value();
+    const bool isSketch = dynamic_cast<const doc::SketchFeature*>(f) != nullptr;
     ais->SetMaterial(Graphic3d_MaterialAspect(Graphic3d_NameOfMaterial_Satin));
-    ais->SetColor(isSurface ? rgb(110, 175, 150) : rgb(178, 182, 190));
+    ais->SetColor(isSurface ? rgb(110, 175, 150) : isSketch ? rgb(90, 150, 230) : rgb(178, 182, 190));
+    if (isSketch) {
+      // Sketch profiles: translucent blue faces with clear outlines.
+      ais->SetTransparency(0.55);
+      ais->Attributes()->SetFaceBoundaryDraw(true);
+      ais->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(rgb(120, 180, 255), Aspect_TOL_SOLID, 2.0));
+    }
     if (isSurface) {
       // Show both sides of an open sheet clearly.
       ais->Attributes()->SetFaceBoundaryDraw(true);
@@ -75,7 +84,7 @@ void SceneSync::rebuild(const doc::Document& doc) {
 
   for (const auto& m : doc.meshes()) {
     if (!m.visible) continue;
-    Handle(AIS_Triangulation) tri = new AIS_Triangulation(kernel::toPolyTriangulation(m.mesh));
+    Handle(AIS_Triangulation) tri = new AIS_Triangulation(kernel::toPolyTriangulation(*m.mesh));
     // AIS_Triangulation reads the shading aspect directly; SetColor() alone
     // has no effect on it. Violet = reference mesh (never CAD geometry).
     Handle(Prs3d_ShadingAspect) shade = new Prs3d_ShadingAspect();
@@ -83,7 +92,7 @@ void SceneSync::rebuild(const doc::Document& doc) {
     meshMat.SetColor(rgb(150, 120, 210));
     shade->SetMaterial(meshMat);
     shade->SetColor(rgb(150, 120, 210));
-    shade->SetTransparency(0.2);
+    shade->SetTransparency(meshTransparent_ ? 0.6f : 0.0f); // opaque by default (owner request)
     tri->Attributes()->SetShadingAspect(shade);
     view_->markHelper(tri); // reference meshes are not CAD-selectable in Phase 0
     ctx->Display(tri, 0, -1, false);

@@ -3,6 +3,9 @@
 #include "app/CommandPalette.h"
 #include "app/PreferencesDialog.h"
 #include "app/WelcomeDialog.h"
+#include "app/SketchMode.h"
+#include "app/TimelineWidget.h"
+#include "document/Features.h"
 
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
@@ -12,6 +15,8 @@
 #include <QFile>
 #include <QPainter>
 #include <QTimer>
+#include <Graphic3d_Camera.hxx>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -154,6 +159,25 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       r.check(w->commands().trigger("view.iso"), "isometric view command");
       r.shot("07_view_cube");
 
+      // Turntable orbit (Shift+MMB) in orthographic projection: a horizontal
+      // drag turns around world Z, so the view direction keeps its height
+      // and Z stays up on screen.
+      if (w->viewport()->perspective()) w->commands().trigger("view.perspective");
+      double ux, uy, uz, px0, py0, pz0, px1, py1, pz1;
+      w->viewport()->view()->Proj(px0, py0, pz0);
+      w->viewport()->orbitBy(120, 0);
+      w->viewport()->view()->Proj(px1, py1, pz1);
+      w->viewport()->view()->Up(ux, uy, uz);
+      r.check(std::abs(px1 - px0) + std::abs(py1 - py0) > 0.2 && std::abs(pz1 - pz0) < 1e-6,
+              QString("orthographic orbit turns around Z (proj z %1 -> %2)").arg(pz0).arg(pz1));
+      r.check(uz > 0.5, QString("Z stays up after orbit (up z %1)").arg(uz));
+      w->viewport()->orbitBy(0, 60);
+      w->viewport()->view()->Proj(px1, py1, pz1);
+      r.check(std::abs(pz1 - pz0) > 0.05, "vertical drag tilts the view");
+      r.settle();
+      r.shot("07b_orbit_ortho");
+      w->commands().trigger("view.iso");
+
       const bool gridBefore = w->viewport()->gridVisible();
       w->commands().trigger("view.grid");
       r.check(w->viewport()->gridVisible() != gridBefore && w->commands().action("view.grid")->isChecked() == !gridBefore,
@@ -179,6 +203,96 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       r.check(!w->document().meshes().empty() && w->document().meshes().back().report.closed, "imported mesh is watertight");
       w->viewport()->fitAll();
       r.shot("06_mesh_reference");
+    }
+
+    // ---- Phase 2: sketch -> extrude -> cut -> fillet, timeline, files, undo
+    {
+      w->newEmptyProject(false);
+      r.settle();
+      const std::string sk = w->startSketch(kernel::SketchPlane::XY);
+      r.settle();
+      r.check(w->inSketch(), "new sketch opens sketch mode");
+      double dx, dy, dz;
+      w->viewport()->view()->Proj(dx, dy, dz);
+      double ux, uy, uz;
+      w->viewport()->view()->Up(ux, uy, uz);
+      r.check(std::abs(dz - 1.0) < 1e-6 && std::abs(uy - 1.0) < 1e-6,
+              QString("sketch on XY looks from the top with Y up, not twisted (up %1 %2 %3)").arg(ux).arg(uy).arg(uz));
+      {
+        // Centre the view on the sketch area without changing the direction.
+        Handle(Graphic3d_Camera) cam = w->viewport()->view()->Camera();
+        const gp_Vec shift(cam->Center(), gp_Pnt(30, 20, 0));
+        cam->SetEyeAndCenter(cam->Eye().Translated(shift), cam->Center().Translated(shift));
+        w->viewport()->view()->SetScale(4.0);
+      }
+      r.settle();
+      // Real viewport clicks: pixel -> plane -> 1 mm snap.
+      auto click = [&](double x, double y) {
+        const QPoint px = w->viewport()->project(x, y, 0);
+        w->sketchMode()->toolClick(px, Qt::NoModifier);
+        r.settle();
+      };
+      w->commands().trigger("sketch.rectangle");
+      click(0, 0);
+      click(60, 40);
+      auto* s = dynamic_cast<doc::SketchFeature*>(w->document().feature(sk));
+      r.check(s && s->entities().size() == 1 && s->param("R1.W")->expression == "60 mm" && s->param("R1.H")->expression == "40 mm",
+              QString("rectangle drawn with clicks snaps to 60 x 40 mm (%1 x %2)")
+                .arg(s && s->param("R1.W") ? QString::fromStdString(s->param("R1.W")->expression) : "-",
+                     s && s->param("R1.H") ? QString::fromStdString(s->param("R1.H")->expression) : "-"));
+      w->commands().trigger("sketch.circle");
+      click(45, 20);
+      w->sketchMode()->toolHover(w->viewport()->project(52, 20, 0), Qt::NoModifier);
+      r.shot("11_sketch_mode");
+      click(52, 20);
+      r.check(s && s->entities().size() == 2, "circle drawn");
+      w->finishSketch();
+      r.check(!w->inSketch(), "finish sketch");
+
+      std::string err;
+      const std::string ex = w->addExtrude(sk, "15 mm", doc::ExtrudeOperation::NewBody, {}, &err);
+      r.check(err.empty(), "extrude: " + QString::fromStdString(err));
+      const std::string sk2 = w->startSketch(kernel::SketchPlane::XY, "15 mm");
+      w->commands().trigger("sketch.rectangle");
+      w->sketchMode()->clickAt(5, 5);
+      w->sketchMode()->clickAt(25, 35);
+      w->finishSketch();
+      const std::string cut = w->addExtrude(sk2, "-6 mm", doc::ExtrudeOperation::Cut, ex, &err);
+      r.check(err.empty(), "pocket cut: " + QString::fromStdString(err));
+      w->commands().trigger("view.iso");
+      w->setSelectionMode(SelectionMode::Edge);
+      r.check(r.pickRef(cut, "Edge(Extrude1.End.R1|Extrude1.R1.1)"), "pick top front edge");
+      const std::string fil = w->addEdgeBlend(doc::EdgeBlendFeature::Kind::Fillet, w->selection(), "3 mm", &err);
+      r.check(!fil.empty() && err.empty(), "fillet on the picked edge: " + QString::fromStdString(err));
+      w->setSelectionMode(SelectionMode::Object);
+      w->viewport()->fitAll();
+      r.check(w->timeline()->items().size() == 5, "timeline shows 5 steps");
+      r.shot("12_model_and_timeline");
+
+      w->setMarker(2);
+      r.check(w->document().feature(fil)->status == doc::FeatureStatus::RolledBack, "marker rolls the model back");
+      r.shot("13_rolled_back");
+      w->setMarker(5);
+
+      w->beginChange("Edit Extrude1");
+      w->document().feature(ex)->param("Distance")->expression = "25 mm";
+      w->recomputeAndRefresh();
+      r.check(w->document().feature(fil)->status == doc::FeatureStatus::Ok, "fillet still valid after changing the first extrude");
+
+      const QString path = outDir + "/smoke_project.hcad";
+      r.check(w->saveProjectTo(path) && !w->isModified(), "save project");
+      r.check(w->openProjectFile(path) && w->document().features().size() == 5 &&
+                w->document().feature(fil)->status == doc::FeatureStatus::Ok,
+              "reopen project recomputes all steps");
+      r.check(w->undoStack().canUndo() == false, "a freshly opened project has no undo history");
+      w->deleteFeature(sk2);
+      r.check(w->document().feature(cut)->status == doc::FeatureStatus::Error, "steps using a deleted step turn red");
+      const auto tips = w->document().tipFeatures();
+      r.check(std::any_of(tips.begin(), tips.end(), [&](const doc::Feature* f) { return f->id() == ex; }),
+              "the last valid body stays visible while later steps are broken");
+      r.settle();
+      r.shot("14_broken_step");
+      r.check(w->undo() && w->document().feature(cut)->status == doc::FeatureStatus::Ok, "undo restores the deleted step");
     }
     std::printf("SMOKE TEST %s (%d failure(s))\n", r.failures ? "FAILED" : "PASSED", r.failures);
     QApplication::exit(r.failures ? 1 : 0);

@@ -13,22 +13,6 @@
 
 namespace hcad::app {
 
-namespace {
-QRadioButton* option(const QString& title, const QString& detail, QVBoxLayout* into) {
-  auto* rb = new QRadioButton(title);
-  QFont f = rb->font();
-  f.setBold(true);
-  rb->setFont(f);
-  into->addWidget(rb);
-  auto* d = new QLabel(detail);
-  d->setObjectName("hint");
-  d->setWordWrap(true);
-  d->setContentsMargins(24, 0, 0, 6);
-  into->addWidget(d);
-  return rb;
-}
-} // namespace
-
 WelcomeDialog::WelcomeDialog(const Preferences& prefs, QWidget* parent) : QDialog(parent) {
   setObjectName("welcomeDialog");
   setWindowTitle("Welcome to HybridCAD");
@@ -46,14 +30,12 @@ WelcomeDialog::WelcomeDialog(const Preferences& prefs, QWidget* parent) : QDialo
   head->addWidget(title, 1);
   v->addLayout(head);
 
-  auto* nav = new QGroupBox("How do you want to move around the 3D view?");
+  auto* nav = new QGroupBox("Moving around the 3D view");
   auto* nl = new QVBoxLayout(nav);
-  blender_ = option("Blender-style", "Middle mouse orbits, Shift + middle mouse pans, wheel zooms.", nl);
-  cad_ = option("CAD-style", "Middle mouse pans, Shift + middle mouse orbits, wheel zooms.", nl);
-  (prefs.navigation == NavigationStyle::Cad ? cad_ : blender_)->setChecked(true);
-  auto* ng = new QButtonGroup(this);
-  ng->addButton(blender_);
-  ng->addButton(cad_);
+  auto* navText = new QLabel("<b>Middle mouse</b> pans, <b>Shift + middle mouse</b> orbits, the <b>wheel</b> zooms. "
+                             "Alt + left mouse works like the middle button.");
+  navText->setWordWrap(true);
+  nl->addWidget(navText);
   v->addWidget(nav);
 
   auto* units = new QGroupBox("Display units");
@@ -72,7 +54,7 @@ WelcomeDialog::WelcomeDialog(const Preferences& prefs, QWidget* parent) : QDialo
   auto* tips = new QLabel(
     "<b>Three things to know</b><ul style='margin-left:-20px'>"
     "<li><b>F3</b> (or Ctrl+K) searches every command, so you never have to hunt through menus.</li>"
-    "<li><b>1 2 3 4</b> switch between selecting objects, vertices, edges and faces.</li>"
+    "<li><b>1 2 3</b> select vertices, edges and faces, <b>4</b> whole objects. <b>7 8 9</b> show front, top and right.</li>"
     "<li>Click the <b>cube</b> in the top-right corner to snap to a standard view.</li></ul>"
     "<span style='color:#8a8e94'>This alpha can open the example project and import STL/OBJ mesh references. "
     "Saving projects is not available yet.</span>");
@@ -97,7 +79,6 @@ WelcomeDialog::WelcomeDialog(const Preferences& prefs, QWidget* parent) : QDialo
 }
 
 Preferences WelcomeDialog::result(Preferences p) const {
-  p.navigation = cad_->isChecked() ? NavigationStyle::Cad : NavigationStyle::Blender;
   p.units = inch_->isChecked() ? LengthUnit::Inch : LengthUnit::Millimetre;
   p.showWelcome = showAgain_->isChecked();
   p.welcomeCompleted = true;

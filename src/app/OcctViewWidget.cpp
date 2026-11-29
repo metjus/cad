@@ -2,6 +2,12 @@
 
 #include <AIS_AnimationCamera.hxx>
 #include <AIS_Shape.hxx>
+#include <AIS_Trihedron.hxx>
+#include <Bnd_Box.hxx>
+#include <Geom_Axis2Placement.hxx>
+#include <Standard_Version.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Trsf.hxx>
 #include <Graphic3d_TransformPers.hxx>
 #include <Prs3d_DatumAspect.hxx>
 #include <Prs3d_ShadingAspect.hxx>
@@ -21,6 +27,7 @@
 #include <Xw_Window.hxx>
 #endif
 
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <cmath>
 #include <cstdio>
@@ -52,6 +59,19 @@ static Quantity_Color rgb(int r, int g, int b) {
   return Quantity_Color(r / 255.0, g / 255.0, b / 255.0, Quantity_TOC_sRGB);
 }
 
+// Corner overlays (view cube, axis indicator) keep a square-on, orthographic
+// look even when the main view uses perspective. OCCT 7.8+ supports this
+// directly; older versions (Linux CI uses 7.6) fall back to plain corner
+// persistence.
+static Handle(Graphic3d_TransformPers) cornerPers(Aspect_TypeOfTriedronPosition corner, int offset) {
+#if OCC_VERSION_HEX >= 0x070800
+  const Graphic3d_TransModeFlags mode = Graphic3d_TMF_TriedronPers | Graphic3d_TMF_OrthoPers;
+#else
+  const Graphic3d_TransModeFlags mode = Graphic3d_TMF_TriedronPers;
+#endif
+  return new Graphic3d_TransformPers(mode, corner, Graphic3d_Vec2i(offset, offset));
+}
+
 void OcctViewWidget::initViewer() {
   Handle(Aspect_DisplayConnection) display = new Aspect_DisplayConnection();
   Handle(OpenGl_GraphicDriver) driver = new OpenGl_GraphicDriver(display, false);
@@ -75,7 +95,6 @@ void OcctViewWidget::initViewer() {
   const int msaa = qEnvironmentVariableIntValue("HCAD_MSAA", &msaaSet);
   view_->ChangeRenderingParams().NbMsaaSamples = msaaSet ? msaa : 4;
   view_->ChangeRenderingParams().IsAntialiasingEnabled = true;
-  setAxesVisible(axes_);
 
   // Construction grid on the XY plane: 10 mm cells, 400 x 400 mm.
   viewer_->SetRectangularGridValues(0, 0, 10, 10, 0);
@@ -104,9 +123,26 @@ void OcctViewWidget::initViewer() {
   cube_->SetTextColor(Quantity_NOC_WHITE);
   cube_->SetAxesLabels("X", "Y", "Z");
   cube_->SetDrawAxes(false);
-  cube_->SetTransformPersistence(new Graphic3d_TransformPers(Graphic3d_TMF_TriedronPers, Aspect_TOTP_RIGHT_UPPER, Graphic3d_Vec2i(85, 85)));
+  cube_->SetTransformPersistence(cornerPers(Aspect_TOTP_RIGHT_UPPER, 85));
   cube_->SetViewAnimation(Handle(AIS_AnimationCamera)());
   if (cubeOn_) setViewCubeVisible(true);
+
+  // X/Y/Z axis indicator (lower left). An interactive object rather than the
+  // V3d triedron so it can use the same orthographic corner persistence.
+  axesObj_ = new AIS_Trihedron(new Geom_Axis2Placement(gp::XOY()));
+  axesObj_->SetDatumDisplayMode(Prs3d_DM_Shaded);
+  axesObj_->SetSize(48);
+  axesObj_->SetDatumPartColor(Prs3d_DatumParts_XAxis, rgb(230, 70, 60));
+  axesObj_->SetDatumPartColor(Prs3d_DatumParts_YAxis, rgb(90, 200, 90));
+  axesObj_->SetDatumPartColor(Prs3d_DatumParts_ZAxis, rgb(70, 130, 240));
+  axesObj_->SetDatumPartColor(Prs3d_DatumParts_XArrow, rgb(230, 70, 60));
+  axesObj_->SetDatumPartColor(Prs3d_DatumParts_YArrow, rgb(90, 200, 90));
+  axesObj_->SetDatumPartColor(Prs3d_DatumParts_ZArrow, rgb(70, 130, 240));
+  axesObj_->SetDatumPartColor(Prs3d_DatumParts_Origin, rgb(220, 222, 226));
+  axesObj_->SetTextColor(rgb(220, 222, 226));
+  axesObj_->SetTransformPersistence(cornerPers(Aspect_TOTP_LEFT_LOWER, 60));
+  axesObj_->SetInfiniteState(true); // never affects Fit All
+  if (axes_) setAxesVisible(true);
 
   view_->MustBeResized();
   emit viewReady();
@@ -164,6 +200,7 @@ void OcctViewWidget::activateSelectionMode(const Handle(AIS_InteractiveObject)& 
   if (context_.IsNull() || obj.IsNull()) return;
   context_->Deactivate(obj);
   if (obj == cube_) { context_->Activate(obj, 0); return; }
+  if (obj == axesObj_) return; // overlay, never selectable
   if (!obj->IsKind(STANDARD_TYPE(AIS_Shape))) {
     if (mode_ == SelectionMode::Object) context_->Activate(obj, 0);
     return;
@@ -185,10 +222,8 @@ bool OcctViewWidget::handleViewCubeClick() {
   return true;
 }
 
-QString OcctViewWidget::navigationHint(NavigationStyle s) {
-  return s == NavigationStyle::Blender
-    ? "MMB orbit · Shift+MMB pan · Ctrl+MMB / wheel zoom · RMB drag pan"
-    : "Shift+MMB orbit · MMB pan · wheel zoom · RMB drag pan";
+QString OcctViewWidget::navigationHint() {
+  return "MMB pan · Shift+MMB orbit · wheel zoom · RMB drag pan";
 }
 
 void OcctViewWidget::setGridVisible(bool on) {
@@ -201,9 +236,13 @@ void OcctViewWidget::setGridVisible(bool on) {
 
 void OcctViewWidget::setAxesVisible(bool on) {
   axes_ = on;
-  if (view_.IsNull()) return;
-  if (on) view_->TriedronDisplay(Aspect_TOTP_LEFT_LOWER, Quantity_NOC_WHITE, 0.09, V3d_ZBUFFER);
-  else view_->TriedronErase();
+  if (context_.IsNull() || axesObj_.IsNull()) return;
+  if (on) {
+    if (!context_->IsDisplayed(axesObj_)) context_->Display(axesObj_, 0, -1, false);
+    context_->Deactivate(axesObj_);
+  } else if (context_->IsDisplayed(axesObj_)) {
+    context_->Remove(axesObj_, false);
+  }
   redraw();
 }
 
@@ -241,6 +280,13 @@ void OcctViewWidget::fitAll() {
 void OcctViewWidget::setStandardView(V3d_TypeOfOrientation o) {
   if (view_.IsNull()) return;
   view_->SetProj(o);
+  // SetProj keeps the previous screen rotation, so a top view reached from
+  // an orbited view could come out twisted. Pin the up direction: Y is up
+  // when looking along Z (top/bottom), Z is up for every other view.
+  double dx, dy, dz;
+  view_->Proj(dx, dy, dz);
+  if (std::abs(dz) > 0.999) view_->SetUp(0, dz > 0 ? 1 : -1, 0);
+  else view_->SetUp(0, 0, 1);
   fitAll();
   emit viewOrientationChanged();
 }
@@ -257,6 +303,45 @@ bool OcctViewWidget::pickAtPixel(int x, int y, bool extend) {
   return context_->NbSelected() > 0;
 }
 
+void OcctViewWidget::beginOrbit() {
+  // Orbit around the centre of the model, not around the screen centre or a
+  // depth guessed from the projection: behaves the same in perspective and
+  // orthographic views.
+  Bnd_Box box = view_->View()->MinMaxValues();
+  if (box.IsVoid() || box.IsOpen()) {
+    pivot_ = view_->Camera()->Center();
+  } else {
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    pivot_ = gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+  }
+}
+
+void OcctViewWidget::orbit(int dx, int dy) {
+  if (dx == 0 && dy == 0) return;
+  // Turntable orbit: horizontal drag turns around the world Z axis (Z stays
+  // up), vertical drag tilts around the camera's horizontal axis.
+  constexpr double kRadPerPixel = 0.008;
+  Handle(Graphic3d_Camera) cam = view_->Camera();
+  const gp_Dir right = cam->Direction().Crossed(cam->Up());
+  gp_Trsf yaw, pitch;
+  yaw.SetRotation(gp_Ax1(pivot_, gp::DZ()), -dx * kRadPerPixel);
+  pitch.SetRotation(gp_Ax1(pivot_, right), -dy * kRadPerPixel);
+  const gp_Trsf t = yaw * pitch;
+  const gp_Dir up = cam->Up().Transformed(t);
+  cam->SetEyeAndCenter(cam->Eye().Transformed(t), cam->Center().Transformed(t));
+  cam->SetUp(up);
+  cam->OrthogonalizeUp();
+  view_->ZFitAll();
+  view_->Redraw();
+}
+
+void OcctViewWidget::orbitBy(int dx, int dy) {
+  if (view_.IsNull()) return;
+  beginOrbit();
+  orbit(dx, dy);
+}
+
 QPoint OcctViewWidget::project(double x, double y, double z) const {
   int px = 0, py = 0;
   if (!view_.IsNull()) view_->Convert(x, y, z, px, py);
@@ -269,8 +354,35 @@ bool OcctViewWidget::dump(const QString& path) {
   return view_->Dump(path.toUtf8().constData());
 }
 
+bool OcctViewWidget::planePoint(const QPoint& px, const gp_Pln& plane, gp_Pnt& out) const {
+  if (view_.IsNull()) return false;
+  double x, y, z, dx, dy, dz;
+  view_->ConvertWithProj(px.x(), px.y(), x, y, z, dx, dy, dz);
+  const gp_Pnt o(x, y, z);
+  const gp_Vec d(dx, dy, dz);
+  const gp_Vec n(plane.Axis().Direction());
+  const double denom = n.Dot(d);
+  if (std::abs(denom) < 1e-9) return false;
+  const double t = n.Dot(gp_Vec(o, plane.Location())) / denom;
+  out = o.Translated(d * t);
+  return true;
+}
+
+void OcctViewWidget::setGridPlane(const gp_Ax3& plane) {
+  if (viewer_.IsNull()) return;
+  viewer_->SetPrivilegedPlane(plane);
+  if (grid_) viewer_->ActivateGrid(Aspect_GT_Rectangular, Aspect_GDM_Lines);
+  redraw();
+}
+
+void OcctViewWidget::keyPressEvent(QKeyEvent* e) {
+  if (tool_ && tool_->toolKey(e->key())) { e->accept(); return; }
+  QWidget::keyPressEvent(e);
+}
+
 void OcctViewWidget::mousePressEvent(QMouseEvent* e) {
   if (view_.IsNull()) return;
+  setFocus(Qt::MouseFocusReason);
   const QPoint p = toPixels(e->position());
   pressPos_ = lastPos_ = p;
   moved_ = false;
@@ -279,14 +391,9 @@ void OcctViewWidget::mousePressEvent(QMouseEvent* e) {
   const bool shift = mods & Qt::ShiftModifier;
   const bool ctrl = mods & Qt::ControlModifier;
   if (e->button() == Qt::MiddleButton || (alt && e->button() == Qt::LeftButton)) {
-    if (nav_ == NavigationStyle::Blender) {
-      // Blender-style: MMB orbit, Shift+MMB pan, Ctrl+MMB zoom.
-      drag_ = shift ? Drag::Pan : ctrl ? Drag::Zoom : Drag::Orbit;
-    } else {
-      // CAD-style: MMB pan, Shift+MMB orbit, Ctrl+MMB zoom.
-      drag_ = shift ? Drag::Orbit : ctrl ? Drag::Zoom : Drag::Pan;
-    }
-    if (drag_ == Drag::Orbit) view_->StartRotation(p.x(), p.y());
+    // CAD-style: MMB pan, Shift+MMB orbit, Ctrl+MMB zoom.
+    drag_ = shift ? Drag::Orbit : ctrl ? Drag::Zoom : Drag::Pan;
+    if (drag_ == Drag::Orbit) beginOrbit();
   } else if (e->button() == Qt::RightButton) {
     drag_ = Drag::Pan;
   }
@@ -297,10 +404,14 @@ void OcctViewWidget::mouseMoveEvent(QMouseEvent* e) {
   const QPoint p = toPixels(e->position());
   if ((p - pressPos_).manhattanLength() > 3) moved_ = true;
   switch (drag_) {
-  case Drag::Orbit: view_->Rotation(p.x(), p.y()); break;
+  case Drag::Orbit: orbit(p.x() - lastPos_.x(), p.y() - lastPos_.y()); break;
   case Drag::Pan: view_->Pan(p.x() - lastPos_.x(), lastPos_.y() - p.y()); break;
   case Drag::Zoom: view_->Zoom(lastPos_.x(), lastPos_.y(), p.x(), p.y()); break;
   case Drag::None:
+    if (tool_) {
+      tool_->toolHover(p, e->modifiers());
+      break;
+    }
     context_->MoveTo(p.x(), p.y(), view_, true);
     {
       double x, y, z;
@@ -318,7 +429,8 @@ void OcctViewWidget::mouseReleaseEvent(QMouseEvent* e) {
   drag_ = Drag::None;
   if (e->button() == Qt::LeftButton && !wasDrag && !moved_) {
     const QPoint p = toPixels(e->position());
-    pickAtPixel(p.x(), p.y(), e->modifiers() & Qt::ShiftModifier);
+    if (tool_) tool_->toolClick(p, e->modifiers());
+    else pickAtPixel(p.x(), p.y(), e->modifiers() & Qt::ShiftModifier);
   }
 }
 

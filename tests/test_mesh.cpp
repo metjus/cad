@@ -77,7 +77,7 @@ TEST(MeshReference, StaysSeparateFromCadFeatures) {
   EXPECT_TRUE(d.importMesh(data("cube_ascii.stl")).empty());
   EXPECT_EQ(d.meshes().size(), 1u);
   EXPECT_TRUE(d.features().empty()); // importing never creates CAD features
-  auto tri = kernel::toPolyTriangulation(d.meshes()[0].mesh);
+  auto tri = kernel::toPolyTriangulation(*d.meshes()[0].mesh);
   EXPECT_EQ(tri->NbTriangles(), 12);
   EXPECT_EQ(tri->NbNodes(), 8);
 }

@@ -16,7 +16,7 @@ struct MeshReference {
   std::string id;
   std::string sourcePath;
   std::string format;
-  mesh::TriMesh mesh;
+  std::shared_ptr<const mesh::TriMesh> mesh; // immutable, shared with undo snapshots
   mesh::MeshReport report;
   bool visible = true;
 };
@@ -39,6 +39,22 @@ public:
     features_.push_back(std::move(f));
     return raw;
   }
+  // Inserts a new feature at the rollback marker (or at the end when the
+  // marker is at the end) and moves the marker past it.
+  Feature* insertFeature(std::unique_ptr<Feature> f);
+  // Removes one feature. Features that depended on it are kept and will show
+  // an error on the next recompute - they are never deleted automatically.
+  bool removeFeature(const std::string& id);
+  // Removes every feature after the rollback marker; returns how many.
+  int deleteAfterMarker();
+  int indexOf(const std::string& id) const;
+  // Number of steps before the rollback marker.
+  int activeCount() const { return rollback_ < 0 ? static_cast<int>(features_.size()) : rollback_ + 1; }
+  // After inserting step `newId` that modifies body `oldId`: later steps that
+  // used `oldId` now build on `newId`, so the inserted step is not left on a
+  // side branch.
+  void redirectLaterSteps(const std::string& newId, const std::string& oldId);
+  void clear();
   std::string nextId(const std::string& prefix) const;
 
   const std::vector<std::unique_ptr<Feature>>& features() const { return features_; }
@@ -53,8 +69,8 @@ public:
   // Re-evaluates parameters and recomputes the history in order.
   RecomputeReport recompute();
 
-  // Features whose result is not consumed by a later feature: the visible
-  // bodies/surfaces of the document.
+  // Features whose result is not consumed by a later (valid) feature: the
+  // visible bodies/surfaces of the document.
   std::vector<const Feature*> tipFeatures() const;
 
   std::vector<MeshReference>& meshes() { return meshes_; }

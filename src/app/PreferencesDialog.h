@@ -15,7 +15,6 @@ public:
   Preferences result(Preferences base) const;
 
 private:
-  QComboBox* nav_;
   QComboBox* units_;
   QCheckBox* welcome_;
   QCheckBox* checkUpdates_;

@@ -17,7 +17,7 @@ UpdateDialog::UpdateDialog(UpdateService* svc, QWidget* parent) : QDialog(parent
   auto* v = new QVBoxLayout(this);
   auto* head = new QHBoxLayout;
   auto* icon = new QLabel;
-  icon->setPixmap(Icons::get("update").pixmap(32, 32));
+  icon->setPixmap(Icons::get("help-updates").pixmap(32, 32));
   head->addWidget(icon);
   version_ = new QLabel;
   head->addWidget(version_, 1);

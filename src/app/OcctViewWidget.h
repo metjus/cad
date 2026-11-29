@@ -2,6 +2,10 @@
 #include "app/Preferences.h"
 
 #include <AIS_InteractiveContext.hxx>
+#include <AIS_Trihedron.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Pln.hxx>
+#include <gp_Pnt.hxx>
 #include <AIS_ViewCube.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <V3d_View.hxx>
@@ -14,6 +18,17 @@
 namespace hcad::app {
 
 enum class SelectionMode { Object, Vertex, Edge, Face };
+
+// Interactive tool that takes over left clicks in the viewport (sketching).
+// Navigation (middle/right mouse, wheel) keeps working while it is active.
+class ViewTool {
+public:
+  virtual ~ViewTool() = default;
+  virtual void toolClick(const QPoint& px, Qt::KeyboardModifiers mods) = 0;
+  virtual void toolHover(const QPoint& px, Qt::KeyboardModifiers mods) = 0;
+  // Return true if the key was handled.
+  virtual bool toolKey(int key) = 0;
+};
 const char* toString(SelectionMode m);
 
 // Native OCCT viewport hosted in a Qt widget. Presentation only: it knows
@@ -36,10 +51,9 @@ public:
   void markHelper(const Handle(AIS_InteractiveObject)& obj) { helpers_.insert(obj.get()); }
   void clearHelpers() { helpers_.clear(); }
 
-  // Navigation preset (brief §6): mouse mapping for orbit/pan/zoom.
-  void setNavigationStyle(NavigationStyle s) { nav_ = s; }
-  NavigationStyle navigationStyle() const { return nav_; }
-  static QString navigationHint(NavigationStyle s);
+  // CAD-style navigation (owner decision 2026-11-29): MMB pan,
+  // Shift+MMB orbit, Ctrl+MMB / wheel zoom, RMB drag pan.
+  static QString navigationHint();
 
   void setGridVisible(bool on);
   bool gridVisible() const { return grid_; }
@@ -51,6 +65,8 @@ public:
   bool perspective() const;
 
   void fitAll();
+  // Orbit as if the mouse was dragged by (dx, dy) physical pixels.
+  void orbitBy(int dx, int dy);
   void setStandardView(V3d_TypeOfOrientation o);
   void redraw();
 
@@ -59,6 +75,16 @@ public:
   // Projects a 3D point to physical pixel coordinates.
   QPoint project(double x, double y, double z) const;
   bool dump(const QString& path);
+
+  void setTool(ViewTool* t) { tool_ = t; }
+  ViewTool* tool() const { return tool_; }
+  // Point under a pixel position on a plane; false if the view ray is
+  // parallel to it.
+  bool planePoint(const QPoint& px, const gp_Pln& plane, gp_Pnt& out) const;
+  // Moves the construction grid onto a sketch plane (default: XY).
+  void setGridPlane(const gp_Ax3& plane);
+  // Physical pixels per logical pixel.
+  double pixelRatio() const { return devicePixelRatioF(); }
 
 signals:
   void viewReady();
@@ -74,6 +100,7 @@ protected:
   void mouseReleaseEvent(QMouseEvent*) override;
   void mouseMoveEvent(QMouseEvent*) override;
   void wheelEvent(QWheelEvent*) override;
+  void keyPressEvent(QKeyEvent*) override;
 
 private:
   void initViewer();
@@ -85,8 +112,11 @@ private:
   Handle(V3d_View) view_;
   Handle(AIS_InteractiveContext) context_;
   bool handleViewCubeClick();
+  void beginOrbit();
+  void orbit(int dx, int dy);
+  gp_Pnt pivot_;
+  Handle(AIS_Trihedron) axesObj_;
   SelectionMode mode_ = SelectionMode::Object;
-  NavigationStyle nav_ = NavigationStyle::Blender;
   Handle(AIS_ViewCube) cube_;
   bool grid_ = true, axes_ = true, cubeOn_ = true;
   std::set<const AIS_InteractiveObject*> helpers_;
@@ -94,6 +124,7 @@ private:
   enum class Drag { None, Orbit, Pan, Zoom } drag_ = Drag::None;
   QPoint pressPos_, lastPos_;
   bool moved_ = false;
+  ViewTool* tool_ = nullptr;
 };
 
 } // namespace hcad::app

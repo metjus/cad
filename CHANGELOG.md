@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.2.0-alpha — unreleased
+
+Phase 2: projects, history and the first modelling tools.
+
+- Project files (`.hcad`): New, Open, Open Recent, Save (Ctrl+S), Save As
+  (Ctrl+Shift+S). Imported meshes are stored inside the project. Saving is
+  atomic (temporary file, then rename).
+- Asks to save unsaved changes before closing, opening or starting a new
+  project; the title bar shows `*` while there are unsaved changes.
+- Autosave every minute into the user data folder; after a crash the next
+  start offers to recover the work.
+- Undo / Redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z) for every change. Undo is not
+  a modelling step and never appears in the timeline.
+- Timeline at the bottom: one icon per step, details on hover, drag the
+  amber marker to roll the model back, edit an old step and everything after
+  it is recomputed, new steps are inserted at the marker, broken steps turn
+  red and are never deleted automatically, Suppress, Delete, Delete Steps
+  After Marker.
+- Sketch (S) on the XY, XZ or YZ plane with an optional offset: rectangle
+  (R), circle (C) and polygon (L), 1 mm snapping (Ctrl = free). Profiles
+  inside other profiles become holes. Every dimension is an editable
+  expression.
+- Extrude (E): new body, join, cut or intersect, with live preview.
+- Fillet (F) and Chamfer (Ctrl+B) on the selected edges, with live preview.
+- Edge references survive upstream edits (e.g. changing the sketch width
+  keeps the chamfer on the same edge).
+- New SVG icon set across the app.
+- Windows crash reports (minidumps) in the user data folder; the next start
+  says so.
+- Fix: top/bottom view could appear rotated after orbiting; standard views
+  now keep Y (top) or Z (side views) pointing up.
+
+- Fix: installing showed "HybridCAD: Unknown option 'veloapp-install'".
+  The installer's hook arguments were hidden from Velopack and reached the
+  app's own option parser. The CI install test now runs the hooks directly.
+- View cube and axis indicator stay square-on in perspective (OCCT 7.8+).
+- Shortcuts: 1 vertices, 2 edges, 3 faces, 4 objects; 7 front, 8 top,
+  9 right, Ctrl+7/8/9 the opposite sides, 0 isometric.
+- CAD-style navigation only (MMB pan, Shift+MMB orbit); the Blender-style
+  preset is removed from Preferences and the welcome screen.
+- Orbit is a turntable around the model centre (Z stays up) and behaves the
+  same in orthographic and perspective views.
+- Imported meshes are opaque; View > See-Through Meshes (Shift+T) toggles it.
+
 ## 0.1.1-alpha — 2026-11-27
 
 Same code as 0.1.0-alpha. Built by CI only to prove that an installed
