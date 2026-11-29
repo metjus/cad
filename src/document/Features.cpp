@@ -241,6 +241,7 @@ std::string ExtrudeFeature::execute(const FeatureContext& ctx) {
     const auto op = operation == ExtrudeOperation::Join  ? kernel::BooleanOp::Join
                     : operation == ExtrudeOperation::Cut ? kernel::BooleanOp::Cut
                                                          : kernel::BooleanOp::Intersect;
+    result.tool = tool.shape;
     auto r = kernel::combine(body->result.body, tool.shape, op);
     if (!r.ok()) return r.error;
     result.body = r.shape;
@@ -268,6 +269,7 @@ std::string ExtrudeFeature::execute(const FeatureContext& ctx) {
     result.body = tool.shape;
     return {};
   }
+  result.tool = tool.shape;
   const Feature* target = ctx.findFeature(targetId);
   if (!target || target->result.body.isNull()) return "Target body '" + targetId + "' is not available";
   const auto op = operation == ExtrudeOperation::Join  ? kernel::BooleanOp::Join
@@ -350,6 +352,7 @@ std::string RevolveFeature::execute(const FeatureContext& ctx) {
     result.body = tool.shape;
     return {};
   }
+  result.tool = tool.shape;
   const Feature* target = ctx.findFeature(targetId);
   if (!target || target->result.body.isNull()) return "Target body '" + targetId + "' is not available";
   const auto op = operation == ExtrudeOperation::Join  ? kernel::BooleanOp::Join

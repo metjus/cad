@@ -171,6 +171,11 @@ public:
   std::set<std::string> hold;
 
   const SketchSolveInfo& solveInfo() const { return solveInfo_; }
+  std::string cacheExtra() const override {
+    std::string s;
+    for (const auto& k : hold) s += k + ";";
+    return s;
+  }
 
   // ---- Geometry queries (current evaluated values)
   bool pointAt(const std::string& ref, gp_Pnt2d& out) const;
@@ -301,5 +306,154 @@ public:
   ExtrudeOperation operation;
   std::string targetId;
 };
+
+// ======================================================== Phase 4 / 5 steps
+
+// Sweeps the profiles of a sketch (input) along the open line / arc chain of
+// another sketch (`pathSketch`).
+class SweepFeature : public Feature {
+public:
+  SweepFeature(std::string id, std::string profileSketch, std::string pathSketch, ExtrudeOperation op = ExtrudeOperation::NewBody,
+               std::string targetId = {});
+  std::string summary() const override;
+  std::string execute(const FeatureContext& ctx) override;
+  std::vector<std::string> dependencies() const override;
+  std::vector<std::string> consumes() const override;
+  std::string passThroughId() const override;
+  void replaceBodyDependency(const std::string& from, const std::string& to) override {
+    if (targetId == from) targetId = to;
+  }
+  std::string pathSketch;
+  ExtrudeOperation operation;
+  std::string targetId;
+};
+
+// Solid through one profile of each of several sketches, in order (the
+// first is the input).
+class LoftFeature : public Feature {
+public:
+  LoftFeature(std::string id, std::vector<std::string> sections, bool ruled = false, ExtrudeOperation op = ExtrudeOperation::NewBody,
+              std::string targetId = {});
+  std::string summary() const override;
+  std::string execute(const FeatureContext& ctx) override;
+  std::vector<std::string> dependencies() const override;
+  std::string passThroughId() const override;
+  void replaceBodyDependency(const std::string& from, const std::string& to) override {
+    if (targetId == from) targetId = to;
+  }
+  std::vector<std::string> sections;
+  bool ruled = false;
+  ExtrudeOperation operation;
+  std::string targetId;
+};
+
+// Hollows the input body; `openFaces` are removed (may be empty: closed hollow).
+class ShellFeature : public Feature {
+public:
+  ShellFeature(std::string id, std::string input, std::vector<std::string> openFaces, std::string thickness);
+  std::string summary() const override;
+  std::string execute(const FeatureContext& ctx) override;
+  std::vector<std::string> openFaces;
+};
+
+// Tilts faces of the input body about a planar neutral face.
+class DraftFeature : public Feature {
+public:
+  DraftFeature(std::string id, std::string input, std::vector<std::string> faces, std::string neutralFace, std::string angle);
+  std::string summary() const override;
+  std::string execute(const FeatureContext& ctx) override;
+  std::vector<std::string> faces;
+  std::string neutralFace;
+};
+
+// Boolean between two existing bodies: the input (target) and `toolId`.
+class CombineFeature : public Feature {
+public:
+  CombineFeature(std::string id, std::string target, std::string toolId, ExtrudeOperation op, bool keepTool = false);
+  std::string summary() const override;
+  std::string execute(const FeatureContext& ctx) override;
+  std::vector<std::string> dependencies() const override;
+  std::vector<std::string> consumes() const override;
+  void replaceBodyDependency(const std::string& from, const std::string& to) override {
+    Feature::replaceBodyDependency(from, to);
+    if (toolId == from) toolId = to;
+  }
+  std::string toolId;
+  ExtrudeOperation operation; // Join, Cut or Intersect
+  bool keepTool = false;
+};
+
+// A reference plane: a standard plane moved along its normal and optionally
+// tilted about its U or V axis (Standard), or a planar face of a body moved
+// along the face normal (Face). Sketches can be placed on it; mirror uses it.
+class ConstructionPlaneFeature : public Feature {
+public:
+  enum class Mode { Standard, Face };
+  ConstructionPlaneFeature(std::string id, kernel::SketchPlane plane, std::string offset = "0 mm", std::string angle = "0 deg");
+  static std::unique_ptr<ConstructionPlaneFeature> onFace(std::string id, std::string bodyId, std::string faceRef, std::string offset);
+  std::string summary() const override;
+  std::string execute(const FeatureContext& ctx) override;
+  std::vector<std::string> dependencies() const override;
+  std::vector<std::string> consumes() const override { return {}; }
+  std::string passThroughId() const override { return {}; }
+  Mode mode = Mode::Standard;
+  kernel::SketchPlane plane = kernel::SketchPlane::XY;
+  char tiltAxis = 'U'; // Standard: tilt about the plane's U or V axis
+  std::string bodyId, faceRef;
+};
+
+// A reference axis: X / Y / Z, or a straight edge / round edge / cylindrical
+// face of a body (`ref`). Patterns and revolves can use it.
+class ConstructionAxisFeature : public Feature {
+public:
+  ConstructionAxisFeature(std::string id, char standardAxis);
+  ConstructionAxisFeature(std::string id, std::string bodyId, std::string ref);
+  std::string summary() const override;
+  std::string execute(const FeatureContext& ctx) override;
+  std::vector<std::string> dependencies() const override;
+  std::vector<std::string> consumes() const override { return {}; }
+  std::string passThroughId() const override { return {}; }
+  char standard = 'Z'; // used when bodyId is empty
+  std::string bodyId, ref;
+};
+
+// Repeats the whole input body, or one earlier step's tool (an extrude /
+// revolve / sweep / loft that joined or cut), in a row or around an axis.
+// Linear: Count copies Spacing apart along `axis`. Circular: Count copies
+// spread over Angle (360 = all the way round) about `axis`.
+// `axis`: "X", "Y", "Z" or the id of a construction axis.
+class PatternFeature : public Feature {
+public:
+  enum class Kind { Linear, Circular };
+  PatternFeature(std::string id, Kind kind, std::string input, std::string axis, std::string count, std::string spacingOrAngle,
+                 std::string sourceFeature = {});
+  std::string summary() const override;
+  std::string execute(const FeatureContext& ctx) override;
+  std::vector<std::string> dependencies() const override;
+  std::vector<std::string> consumes() const override { return {inputId()}; }
+  Kind kind;
+  std::string axis;
+  std::string sourceFeature; // empty = whole body
+};
+
+// Mirrors the whole input body (joined with its mirror image), or one
+// earlier step's tool, about a plane: "XY", "XZ", "YZ", the id of a
+// construction plane, or "Face:<face ref>" of the input body.
+class MirrorFeature : public Feature {
+public:
+  MirrorFeature(std::string id, std::string input, std::string plane, std::string sourceFeature = {});
+  std::string summary() const override;
+  std::string execute(const FeatureContext& ctx) override;
+  std::vector<std::string> dependencies() const override;
+  std::vector<std::string> consumes() const override { return {inputId()}; }
+  std::string plane;
+  std::string sourceFeature;
+};
+
+// Resolves a pattern / revolve axis spec ("X", "Y", "Z" or a construction
+// axis feature). Returns error text.
+std::string resolveAxis(const FeatureContext& ctx, const std::string& spec, gp_Ax1& out);
+// Resolves a mirror plane spec. `body` is used for "Face:<ref>".
+std::string resolvePlane(const FeatureContext& ctx, const std::string& spec, const kernel::NamedShape* body, gp_Ax3& out);
 
 } // namespace hcad::doc

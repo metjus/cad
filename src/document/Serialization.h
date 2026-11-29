@@ -21,6 +21,10 @@ std::string toJsonText(const Document& doc, bool includeMeshes, const std::strin
 // on error).
 std::string fromJsonText(Document& doc, const std::string& text);
 
+// Everything that defines a step (type, inputs, references, expressions) as
+// text; used to skip recomputing steps that did not change.
+std::string featureFingerprint(const Feature& f);
+
 // Atomic save: writes a temporary file next to `path`, then renames it.
 std::string saveProject(const Document& doc, const std::filesystem::path& path, const std::string& appVersion);
 std::string loadProject(Document& doc, const std::filesystem::path& path);

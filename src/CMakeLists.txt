@@ -29,6 +29,7 @@ add_library(hcad_kernel STATIC
   kernel/Sketch.cpp
   kernel/Export.cpp
   kernel/Measure.cpp
+  kernel/Advanced.cpp
 )
 # Data exchange toolkits were renamed in OCCT 7.8 (TKDE*).
 if(OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.8)
@@ -38,13 +39,14 @@ else()
 endif()
 target_include_directories(hcad_kernel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
 target_link_libraries(hcad_kernel PUBLIC hcad_core hcad_mesh
-  TKernel TKMath TKG3d TKG2d TKBRep TKTopAlgo TKGeomBase TKGeomAlgo TKPrim TKFillet TKBO TKShHealing TKMesh ${HCAD_OCCT_EXCHANGE})
+  TKernel TKMath TKG3d TKG2d TKBRep TKTopAlgo TKGeomBase TKGeomAlgo TKPrim TKFillet TKOffset TKBO TKShHealing TKMesh ${HCAD_OCCT_EXCHANGE})
 
 add_library(hcad_document STATIC
   document/ParameterTable.cpp
   document/Feature.cpp
   document/Features.cpp
   document/SketchFeature.cpp
+  document/ModelFeatures.cpp
   document/Document.cpp
   document/Serialization.cpp
 )

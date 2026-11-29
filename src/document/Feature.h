@@ -100,6 +100,12 @@ public:
   std::string error;
   FeatureResult result;
   double lastComputeMs = 0;
+  // Fingerprint of the inputs of the last successful compute (partial
+  // recompute: an unchanged step keeps its result). Not saved.
+  std::string cacheKey;
+  // Transient state that changes the result but is not saved (e.g. the
+  // sketch grip being dragged).
+  virtual std::string cacheExtra() const { return {}; }
 
   // Computes `result` from evaluated params and the input feature's result.
   // Returns an error message or empty string.

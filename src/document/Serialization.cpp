@@ -107,9 +107,44 @@ json featureToJson(const Feature& f) {
     if (!rv->axisRef.empty()) j["axisRef"] = rv->axisRef;
     j["operation"] = toString(rv->operation);
     if (!rv->targetId.empty()) j["target"] = rv->targetId;
+  } else if (const auto* sw = dynamic_cast<const SweepFeature*>(&f)) {
+    j["path"] = sw->pathSketch;
+    j["operation"] = toString(sw->operation);
+    if (!sw->targetId.empty()) j["target"] = sw->targetId;
+  } else if (const auto* lo = dynamic_cast<const LoftFeature*>(&f)) {
+    j["sections"] = lo->sections;
+    if (lo->ruled) j["ruled"] = true;
+    j["operation"] = toString(lo->operation);
+    if (!lo->targetId.empty()) j["target"] = lo->targetId;
+  } else if (const auto* sh = dynamic_cast<const ShellFeature*>(&f)) {
+    j["openFaces"] = sh->openFaces;
+  } else if (const auto* dr = dynamic_cast<const DraftFeature*>(&f)) {
+    j["faces"] = dr->faces;
+    j["neutral"] = dr->neutralFace;
+  } else if (const auto* cb = dynamic_cast<const CombineFeature*>(&f)) {
+    j["tool"] = cb->toolId;
+    j["operation"] = toString(cb->operation);
+    if (cb->keepTool) j["keepTool"] = true;
+  } else if (const auto* cp = dynamic_cast<const ConstructionPlaneFeature*>(&f)) {
+    if (cp->mode == ConstructionPlaneFeature::Mode::Face) {
+      j["face"] = json{{"feature", cp->bodyId}, {"ref", cp->faceRef}};
+    } else {
+      j["plane"] = kernel::toString(cp->plane);
+      j["tiltAxis"] = std::string(1, cp->tiltAxis);
+    }
+  } else if (const auto* ca = dynamic_cast<const ConstructionAxisFeature*>(&f)) {
+    if (ca->bodyId.empty()) j["axis"] = std::string(1, ca->standard);
+    else j["ref"] = json{{"feature", ca->bodyId}, {"ref", ca->ref}};
+  } else if (const auto* pt = dynamic_cast<const PatternFeature*>(&f)) {
+    j["axis"] = pt->axis;
+    if (!pt->sourceFeature.empty()) j["source"] = pt->sourceFeature;
+  } else if (const auto* mi = dynamic_cast<const MirrorFeature*>(&f)) {
+    j["plane"] = mi->plane;
+    if (!mi->sourceFeature.empty()) j["source"] = mi->sourceFeature;
   }
   return j;
 }
+
 
 std::unique_ptr<Feature> featureFromJson(const json& j, std::string& err) {
   const std::string type = j.value("type", "");
@@ -180,6 +215,40 @@ std::unique_ptr<Feature> featureFromJson(const json& j, std::string& err) {
     auto rv = std::make_unique<RevolveFeature>(id, input, ax, "360", op, j.value("target", ""));
     rv->axisRef = j.value("axisRef", "");
     f = std::move(rv);
+  } else if (type == "Sweep" || type == "Loft" || type == "Combine") {
+    ExtrudeOperation op = ExtrudeOperation::NewBody;
+    if (!extrudeOperationFromString(j.value("operation", "New Body"), op)) { err = id + ": unknown operation"; return nullptr; }
+    if (type == "Sweep") f = std::make_unique<SweepFeature>(id, input, j.value("path", ""), op, j.value("target", ""));
+    else if (type == "Loft")
+      f = std::make_unique<LoftFeature>(id, j.value("sections", std::vector<std::string>{}), j.value("ruled", false), op, j.value("target", ""));
+    else f = std::make_unique<CombineFeature>(id, input, j.value("tool", ""), op, j.value("keepTool", false));
+  } else if (type == "Shell") {
+    f = std::make_unique<ShellFeature>(id, input, j.value("openFaces", std::vector<std::string>{}), "1 mm");
+  } else if (type == "Draft") {
+    f = std::make_unique<DraftFeature>(id, input, j.value("faces", std::vector<std::string>{}), j.value("neutral", ""), "1 deg");
+  } else if (type == "Construction Plane") {
+    if (j.contains("face")) {
+      f = ConstructionPlaneFeature::onFace(id, j["face"].value("feature", ""), j["face"].value("ref", ""), "0 mm");
+    } else {
+      kernel::SketchPlane plane;
+      if (!kernel::sketchPlaneFromString(j.value("plane", ""), plane)) { err = id + ": unknown plane"; return nullptr; }
+      auto cp = std::make_unique<ConstructionPlaneFeature>(id, plane);
+      const std::string t = j.value("tiltAxis", "U");
+      cp->tiltAxis = t == "V" ? 'V' : 'U';
+      f = std::move(cp);
+    }
+  } else if (type == "Construction Axis") {
+    if (j.contains("ref")) f = std::make_unique<ConstructionAxisFeature>(id, j["ref"].value("feature", ""), j["ref"].value("ref", ""));
+    else {
+      const std::string a = j.value("axis", "Z");
+      if (a != "X" && a != "Y" && a != "Z") { err = id + ": unknown axis"; return nullptr; }
+      f = std::make_unique<ConstructionAxisFeature>(id, a[0]);
+    }
+  } else if (type == "Linear Pattern" || type == "Circular Pattern") {
+    f = std::make_unique<PatternFeature>(id, type == "Linear Pattern" ? PatternFeature::Kind::Linear : PatternFeature::Kind::Circular, input,
+                                         j.value("axis", "X"), "2", "10", j.value("source", ""));
+  } else if (type == "Mirror") {
+    f = std::make_unique<MirrorFeature>(id, input, j.value("plane", "YZ"), j.value("source", ""));
   } else {
     err = "Unknown feature type '" + type + "' (" + id + "). The file was probably made by a newer HybridCAD.";
     return nullptr;
@@ -329,6 +398,8 @@ std::string documentFromJson(Document& out, const json& j, bool readMeshes) {
 }
 
 } // namespace
+
+std::string featureFingerprint(const Feature& f) { return featureToJson(f).dump(); }
 
 std::string toJsonText(const Document& doc, bool includeMeshes, const std::string& appVersion) {
   return documentToJson(doc, includeMeshes, appVersion).dump(includeMeshes ? 1 : -1);

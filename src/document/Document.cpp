@@ -1,4 +1,7 @@
 #include "document/Document.h"
+#include "document/Serialization.h"
+#include <cstdio>
+#include <functional>
 #include <cmath>
 #include "core/Expression.h"
 #include "document/Features.h"
@@ -87,7 +90,11 @@ RecomputeReport Document::recompute() {
   for (size_t i = 0; i < features_.size(); ++i) {
     Feature& f = *features_[i];
     const auto ft0 = clock::now();
+    FeatureResult previous = std::move(f.result);
+    const FeatureStatus previousStatus = f.status;
+    const std::string previousKey = std::move(f.cacheKey);
     f.result.clear();
+    f.cacheKey.clear();
     f.error.clear();
 
     if (rollback_ >= 0 && static_cast<int>(i) > rollback_) { f.status = FeatureStatus::RolledBack; continue; }
@@ -113,7 +120,10 @@ RecomputeReport Document::recompute() {
       // A suppressed feature passes its input through unchanged.
       const std::string through = f.passThroughId();
       const Feature* in = through.empty() ? nullptr : feature(through);
-      if (in && indexOf(through) < static_cast<int>(i)) f.result = in->result;
+      if (in && indexOf(through) < static_cast<int>(i)) {
+        f.result = in->result;
+        f.cacheKey = "suppressed:" + in->cacheKey; // dependents follow what passes through
+      }
       f.status = FeatureStatus::Suppressed;
       continue;
     }
@@ -125,10 +135,32 @@ RecomputeReport Document::recompute() {
       if (r.ok()) p.value = *r.value;
       else if (paramError.empty()) paramError = p.label + ": " + r.error;
     }
+    // Partial recompute: same definition, values and upstream results as
+    // last time -> keep the result.
+    std::string key;
+    if (paramError.empty()) {
+      key = featureFingerprint(f);
+      char buf[40];
+      for (const auto& p : f.params()) {
+        std::snprintf(buf, sizeof buf, "|%.17g", p.value);
+        key += buf;
+      }
+      key += "|" + f.cacheExtra();
+      for (const auto& dep : f.dependencies())
+        if (const Feature* d = feature(dep)) key += "|" + dep + "#" + std::to_string(std::hash<std::string>{}(d->cacheKey));
+      if (incremental_ && previousStatus == FeatureStatus::Ok && key == previousKey) {
+        f.result = std::move(previous);
+        f.status = FeatureStatus::Ok;
+        f.cacheKey = key;
+        ++rep.reused;
+        continue;
+      }
+    }
     std::string err = paramError.empty() ? f.execute(ctx) : paramError;
     f.lastComputeMs = std::chrono::duration<double, std::milli>(clock::now() - ft0).count();
     if (err.empty()) {
       f.status = FeatureStatus::Ok;
+      f.cacheKey = key;
       ++rep.computed;
     } else {
       f.status = FeatureStatus::Error;

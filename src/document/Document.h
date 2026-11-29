@@ -47,6 +47,7 @@ struct ReferenceImage {
 
 struct RecomputeReport {
   int computed = 0;
+  int reused = 0; // unchanged steps that kept their result
   int failed = 0;
   double totalMs = 0;
   std::vector<std::string> messages;
@@ -90,8 +91,12 @@ public:
   void setRollbackIndex(int index) { rollback_ = index; }
   int rollbackIndex() const { return rollback_; }
 
-  // Re-evaluates parameters and recomputes the history in order.
+  // Re-evaluates parameters and recomputes the history in order. Steps whose
+  // inputs (definition, parameter values, upstream results) did not change
+  // keep their previous result unless `incremental` is off.
   RecomputeReport recompute();
+  void setIncremental(bool on) { incremental_ = on; }
+  bool incremental() const { return incremental_; }
 
   // Features whose result is not consumed by a later (valid) feature: the
   // visible bodies/surfaces of the document.
@@ -113,6 +118,7 @@ private:
   std::vector<MeshReference> meshes_;
   std::vector<ReferenceImage> images_;
   int rollback_ = -1;
+  bool incremental_ = true;
 };
 
 // Creates the Phase 0 demo document: named parameters, a box, a chamfer on a
