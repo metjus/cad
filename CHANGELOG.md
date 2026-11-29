@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fix: installing showed "HybridCAD: Unknown option 'veloapp-install'".
+  The installer's hook arguments were hidden from Velopack and reached the
+  app's own option parser. The CI install test now runs the hooks directly.
+
 ## 0.1.1-alpha — 2026-11-27
 
 Same code as 0.1.0-alpha. Built by CI only to prove that an installed
