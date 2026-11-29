@@ -154,6 +154,25 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       r.check(w->commands().trigger("view.iso"), "isometric view command");
       r.shot("07_view_cube");
 
+      // Turntable orbit (Shift+MMB) in orthographic projection: a horizontal
+      // drag turns around world Z, so the view direction keeps its height
+      // and Z stays up on screen.
+      if (w->viewport()->perspective()) w->commands().trigger("view.perspective");
+      double ux, uy, uz, px0, py0, pz0, px1, py1, pz1;
+      w->viewport()->view()->Proj(px0, py0, pz0);
+      w->viewport()->orbitBy(120, 0);
+      w->viewport()->view()->Proj(px1, py1, pz1);
+      w->viewport()->view()->Up(ux, uy, uz);
+      r.check(std::abs(px1 - px0) + std::abs(py1 - py0) > 0.2 && std::abs(pz1 - pz0) < 1e-6,
+              QString("orthographic orbit turns around Z (proj z %1 -> %2)").arg(pz0).arg(pz1));
+      r.check(uz > 0.5, QString("Z stays up after orbit (up z %1)").arg(uz));
+      w->viewport()->orbitBy(0, 60);
+      w->viewport()->view()->Proj(px1, py1, pz1);
+      r.check(std::abs(pz1 - pz0) > 0.05, "vertical drag tilts the view");
+      r.settle();
+      r.shot("07b_orbit_ortho");
+      w->commands().trigger("view.iso");
+
       const bool gridBefore = w->viewport()->gridVisible();
       w->commands().trigger("view.grid");
       r.check(w->viewport()->gridVisible() != gridBefore && w->commands().action("view.grid")->isChecked() == !gridBefore,

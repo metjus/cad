@@ -39,3 +39,30 @@ known limitations, screenshots, build/installation instructions, version.
    through the updater to prove the update path.
 
 Not in Phase 1: modelling tools beyond the demo, file save/open (Phase 2).
+
+## Phase 2 plan (approved 2026-11-29)
+
+Fixes from owner testing of 0.1.x:
+- View cube and axis indicator must stay square-on in perspective too.
+- Selection shortcuts 1 vertex, 2 edge, 3 face, 4 objects; views 7 front,
+  8 top, 9 right (Ctrl = opposite side), 0 isometric.
+- CAD-style navigation only (Blender-style preset removed).
+- Smooth, predictable orbit in orthographic projection.
+- Imported meshes opaque by default, transparency on demand.
+
+Features:
+- Project files: save/open `.hcad`, autosave and crash recovery, recent
+  files, ask about unsaved changes on close.
+- Undo/redo (Ctrl+Z / Ctrl+Y). Undo is not a timeline step.
+- History timeline at the bottom: icons only, tooltip names the step,
+  rollback marker, edit an old step and recompute everything after it,
+  new steps insert at the marker, broken steps turn red (never deleted
+  automatically), suppress steps, "delete steps after marker".
+- Sketch on a plane, extrude.
+- Chamfer and fillet on selected edges.
+- Crash handler.
+- New icon set in the app.
+
+Backlog (later phase):
+- Reference image (canvas) on a plane: calibrate scale from one known
+  dimension, adjustable opacity.

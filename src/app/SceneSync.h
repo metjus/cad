@@ -35,10 +35,15 @@ public:
   const std::string* featureOf(const Handle(AIS_InteractiveObject)& obj) const;
   Handle(AIS_Shape) bodyPresentation(const std::string& featureId) const;
 
+  // Imported meshes are opaque unless the user asks for see-through.
+  void setMeshTransparent(bool on) { meshTransparent_ = on; }
+  bool meshTransparent() const { return meshTransparent_; }
+
 private:
   OcctViewWidget* view_;
   std::map<const AIS_InteractiveObject*, std::string> owners_;
   std::map<std::string, Handle(AIS_Shape)> bodies_;
+  bool meshTransparent_ = false;
 };
 
 } // namespace hcad::app

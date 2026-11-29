@@ -26,7 +26,8 @@ void SceneSync::rebuild(const doc::Document& doc) {
   auto ctx = view_->context();
   ctx->RemoveAll(false);
   view_->clearHelpers();
-  view_->setViewCubeVisible(view_->viewCubeVisible()); // re-add overlay
+  view_->setViewCubeVisible(view_->viewCubeVisible()); // re-add overlays
+  view_->setAxesVisible(view_->axesVisible());
   owners_.clear();
   bodies_.clear();
 
@@ -83,7 +84,7 @@ void SceneSync::rebuild(const doc::Document& doc) {
     meshMat.SetColor(rgb(150, 120, 210));
     shade->SetMaterial(meshMat);
     shade->SetColor(rgb(150, 120, 210));
-    shade->SetTransparency(0.2);
+    shade->SetTransparency(meshTransparent_ ? 0.6f : 0.0f); // opaque by default (owner request)
     tri->Attributes()->SetShadingAspect(shade);
     view_->markHelper(tri); // reference meshes are not CAD-selectable in Phase 0
     ctx->Display(tri, 0, -1, false);

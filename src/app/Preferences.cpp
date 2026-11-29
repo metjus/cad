@@ -6,7 +6,6 @@ namespace hcad::app {
 Preferences Preferences::load() {
   QSettings s;
   Preferences p;
-  p.navigation = s.value("prefs/navigation", "blender").toString() == "cad" ? NavigationStyle::Cad : NavigationStyle::Blender;
   p.units = s.value("prefs/units", "mm").toString() == "in" ? LengthUnit::Inch : LengthUnit::Millimetre;
   p.showWelcome = s.value("prefs/showWelcome", true).toBool();
   p.welcomeCompleted = s.value("prefs/welcomeCompleted", false).toBool();
@@ -18,7 +17,6 @@ Preferences Preferences::load() {
 
 void Preferences::save() const {
   QSettings s;
-  s.setValue("prefs/navigation", navigation == NavigationStyle::Cad ? "cad" : "blender");
   s.setValue("prefs/units", units == LengthUnit::Inch ? "in" : "mm");
   s.setValue("prefs/showWelcome", showWelcome);
   s.setValue("prefs/welcomeCompleted", welcomeCompleted);

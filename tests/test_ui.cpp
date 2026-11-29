@@ -134,7 +134,6 @@ TEST(AppPaths, UserDataIsOutsideInstallDir) {
 
 TEST(Preferences, RoundTrip) {
   Preferences p;
-  p.navigation = NavigationStyle::Cad;
   p.units = LengthUnit::Inch;
   p.showWelcome = false;
   p.welcomeCompleted = true;
@@ -143,7 +142,6 @@ TEST(Preferences, RoundTrip) {
   p.updateFeed = "C:/feed";
   p.save();
   const Preferences q = Preferences::load();
-  EXPECT_EQ(q.navigation, NavigationStyle::Cad);
   EXPECT_EQ(q.units, LengthUnit::Inch);
   EXPECT_FALSE(q.showWelcome);
   EXPECT_TRUE(q.welcomeCompleted);
@@ -151,7 +149,7 @@ TEST(Preferences, RoundTrip) {
   EXPECT_EQ(q.updateChannel, "beta");
   EXPECT_EQ(q.updateFeed, "C:/feed");
   QSettings().clear();
-  EXPECT_EQ(Preferences::load().navigation, NavigationStyle::Blender);
+  EXPECT_EQ(Preferences::load().units, LengthUnit::Millimetre);
 }
 
 TEST(UpdateService, DeveloperBuildReportsUnsupported) {
@@ -226,14 +224,28 @@ TEST(MainWindow, SelectionModeCommandsAreExclusive) {
   EXPECT_FALSE(w.commands().action("select.edge")->isChecked());
 }
 
-TEST(MainWindow, NavigationPreferenceApplies) {
-  Preferences p;
-  p.navigation = NavigationStyle::Cad;
-  MainWindow w(p);
-  EXPECT_EQ(w.viewport()->navigationStyle(), NavigationStyle::Cad);
-  p.navigation = NavigationStyle::Blender;
-  w.applyPreferences(p);
-  EXPECT_EQ(w.viewport()->navigationStyle(), NavigationStyle::Blender);
+TEST(MainWindow, ShortcutsFollowOwnerLayout) {
+  // Owner decision 2026-11-29: 1/2/3 = vertex/edge/face (as in Blender's edit
+  // mode), 4 = objects; 7/8/9 = front/top/right, Ctrl = opposite side.
+  MainWindow w(Preferences{});
+  auto key = [&](const char* id) { return w.commands().action(id)->shortcut().toString(); };
+  EXPECT_EQ(key("select.vertex"), "1");
+  EXPECT_EQ(key("select.edge"), "2");
+  EXPECT_EQ(key("select.face"), "3");
+  EXPECT_EQ(key("select.object"), "4");
+  EXPECT_EQ(key("view.front"), "7");
+  EXPECT_EQ(key("view.top"), "8");
+  EXPECT_EQ(key("view.right"), "9");
+  EXPECT_EQ(key("view.back"), "Ctrl+7");
+  EXPECT_EQ(key("view.bottom"), "Ctrl+8");
+  EXPECT_EQ(key("view.left"), "Ctrl+9");
+  EXPECT_EQ(key("view.iso"), "0");
+}
+
+TEST(MainWindow, MeshesAreOpaqueByDefault) {
+  MainWindow w(Preferences{});
+  EXPECT_FALSE(w.scene().meshTransparent());
+  EXPECT_FALSE(w.commands().action("view.meshTransparency")->isChecked());
 }
 
 int main(int argc, char** argv) {

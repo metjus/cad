@@ -5,6 +5,14 @@
 - Fix: installing showed "HybridCAD: Unknown option 'veloapp-install'".
   The installer's hook arguments were hidden from Velopack and reached the
   app's own option parser. The CI install test now runs the hooks directly.
+- View cube and axis indicator stay square-on in perspective (OCCT 7.8+).
+- Shortcuts: 1 vertices, 2 edges, 3 faces, 4 objects; 7 front, 8 top,
+  9 right, Ctrl+7/8/9 the opposite sides, 0 isometric.
+- CAD-style navigation only (MMB pan, Shift+MMB orbit); the Blender-style
+  preset is removed from Preferences and the welcome screen.
+- Orbit is a turntable around the model centre (Z stays up) and behaves the
+  same in orthographic and perspective views.
+- Imported meshes are opaque; View > See-Through Meshes (Shift+T) toggles it.
 
 ## 0.1.1-alpha — 2026-11-27
 

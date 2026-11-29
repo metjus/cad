@@ -2,6 +2,8 @@
 #include "app/Preferences.h"
 
 #include <AIS_InteractiveContext.hxx>
+#include <AIS_Trihedron.hxx>
+#include <gp_Pnt.hxx>
 #include <AIS_ViewCube.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <V3d_View.hxx>
@@ -36,10 +38,9 @@ public:
   void markHelper(const Handle(AIS_InteractiveObject)& obj) { helpers_.insert(obj.get()); }
   void clearHelpers() { helpers_.clear(); }
 
-  // Navigation preset (brief §6): mouse mapping for orbit/pan/zoom.
-  void setNavigationStyle(NavigationStyle s) { nav_ = s; }
-  NavigationStyle navigationStyle() const { return nav_; }
-  static QString navigationHint(NavigationStyle s);
+  // CAD-style navigation (owner decision 2026-11-29): MMB pan,
+  // Shift+MMB orbit, Ctrl+MMB / wheel zoom, RMB drag pan.
+  static QString navigationHint();
 
   void setGridVisible(bool on);
   bool gridVisible() const { return grid_; }
@@ -51,6 +52,8 @@ public:
   bool perspective() const;
 
   void fitAll();
+  // Orbit as if the mouse was dragged by (dx, dy) physical pixels.
+  void orbitBy(int dx, int dy);
   void setStandardView(V3d_TypeOfOrientation o);
   void redraw();
 
@@ -85,8 +88,11 @@ private:
   Handle(V3d_View) view_;
   Handle(AIS_InteractiveContext) context_;
   bool handleViewCubeClick();
+  void beginOrbit();
+  void orbit(int dx, int dy);
+  gp_Pnt pivot_;
+  Handle(AIS_Trihedron) axesObj_;
   SelectionMode mode_ = SelectionMode::Object;
-  NavigationStyle nav_ = NavigationStyle::Blender;
   Handle(AIS_ViewCube) cube_;
   bool grid_ = true, axes_ = true, cubeOn_ = true;
   std::set<const AIS_InteractiveObject*> helpers_;

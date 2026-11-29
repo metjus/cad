@@ -124,8 +124,7 @@ MainWindow::~MainWindow() = default;
 
 void MainWindow::applyPreferences(const Preferences& p) {
   prefs_ = p;
-  view_->setNavigationStyle(p.navigation);
-  if (navHint_) navHint_->setText(OcctViewWidget::navigationHint(p.navigation) + " · F3 commands");
+  if (navHint_) navHint_->setText(OcctViewWidget::navigationHint() + " · F3 commands");
   setUnits(p.units);
 }
 
@@ -314,10 +313,10 @@ void MainWindow::registerCommands() {
 
   // ---- Selection modes
   const struct { SelectionMode m; const char* id; const char* text; const char* key; const char* icon; const char* desc; } modes[] = {
-    {SelectionMode::Object, "select.object", "Select Objects", "1", "select-object", "Pick whole bodies, surfaces and mesh references"},
-    {SelectionMode::Vertex, "select.vertex", "Select Vertices", "2", "select-vertex", "Pick B-Rep vertices"},
-    {SelectionMode::Edge, "select.edge", "Select Edges", "3", "select-edge", "Pick B-Rep edges"},
-    {SelectionMode::Face, "select.face", "Select Faces", "4", "select-face", "Pick B-Rep faces"},
+    {SelectionMode::Vertex, "select.vertex", "Select Vertices", "1", "select-vertex", "Pick B-Rep vertices"},
+    {SelectionMode::Edge, "select.edge", "Select Edges", "2", "select-edge", "Pick B-Rep edges"},
+    {SelectionMode::Face, "select.face", "Select Faces", "3", "select-face", "Pick B-Rep faces"},
+    {SelectionMode::Object, "select.object", "Select Objects", "4", "select-object", "Pick whole bodies, surfaces and mesh references"},
   };
   for (const auto& md : modes) {
     const SelectionMode m = md.m;
@@ -330,10 +329,10 @@ void MainWindow::registerCommands() {
   c.add({"view.fitAll", "Fit All", "Frame all visible geometry", "View", QKeySequence(Qt::Key_Home), "fit", false, [this] { view_->fitAll(); }});
   const struct { const char* id; const char* text; const char* key; const char* icon; V3d_TypeOfOrientation o; } views[] = {
     {"view.iso", "Isometric View", "0", "view-iso", V3d_XposYnegZpos},
-    {"view.top", "Top View", "7", "view-top", V3d_Zpos},
-    {"view.bottom", "Bottom View", "Ctrl+7", "", V3d_Zneg},
-    {"view.front", "Front View", "8", "view-front", V3d_Yneg},
-    {"view.back", "Back View", "Ctrl+8", "", V3d_Ypos},
+    {"view.front", "Front View", "7", "view-front", V3d_Yneg},
+    {"view.back", "Back View", "Ctrl+7", "", V3d_Ypos},
+    {"view.top", "Top View", "8", "view-top", V3d_Zpos},
+    {"view.bottom", "Bottom View", "Ctrl+8", "", V3d_Zneg},
     {"view.right", "Right View", "9", "view-right", V3d_Xpos},
     {"view.left", "Left View", "Ctrl+9", "", V3d_Xneg},
   };
@@ -358,6 +357,13 @@ void MainWindow::registerCommands() {
                   QKeySequence("Shift+C"), "cube", true, [this] { view_->setViewCubeVisible(!view_->viewCubeVisible()); }};
   cube.checked = [this] { return view_->viewCubeVisible(); };
   c.add(std::move(cube));
+  CommandDef seeThrough{"view.meshTransparency", "See-Through Meshes", "Show imported mesh references semi-transparent instead of opaque", "View",
+                        QKeySequence("Shift+T"), {}, true, [this] {
+                          scene_->setMeshTransparent(!scene_->meshTransparent());
+                          scene_->rebuild(doc_);
+                        }};
+  seeThrough.checked = [this] { return scene_ && scene_->meshTransparent(); };
+  c.add(std::move(seeThrough));
   CommandDef mm{"view.unitsMm", "Display Millimetres", "Show lengths in millimetres", "View", {}, {}, true, [this] { setUnits(LengthUnit::Millimetre); }};
   mm.checked = [this] { return unit_ == LengthUnit::Millimetre; };
   c.add(std::move(mm));
@@ -377,7 +383,7 @@ void MainWindow::registerCommands() {
   c.add({"help.commandSearch", "Search Commands…", "Find and run any command by typing part of its name", "Help",
          QKeySequence(Qt::Key_F3), "search", false, [this] { palette_->popup(); }});
   c.action("help.commandSearch")->setShortcuts({QKeySequence(Qt::Key_F3), QKeySequence("Ctrl+K")});
-  c.add({"help.welcome", "Welcome Screen", "Show the welcome screen: navigation style, units and first steps", "Help",
+  c.add({"help.welcome", "Welcome Screen", "Show the welcome screen: navigation, units and first steps", "Help",
          {}, "welcome", false, [this] { showWelcome(); }});
   c.add({"help.shortcuts", "Keyboard Shortcuts", "List every command with its shortcut", "Help",
          QKeySequence("Ctrl+F1"), "keyboard", false, [this] { showShortcuts(); }});
@@ -403,13 +409,13 @@ void MainWindow::buildMenus() {
   addAll(menuBar()->addMenu("&File"), {"file.new", "file.openExample", "", "file.importMesh", "", "file.preferences", "", "file.quit"});
   auto* select = menuBar()->addMenu("&Select");
   auto* modeGroup = new QActionGroup(this);
-  for (const char* id : {"select.object", "select.vertex", "select.edge", "select.face"}) {
+  for (const char* id : {"select.vertex", "select.edge", "select.face", "select.object"}) {
     modeGroup->addAction(c.action(id));
     select->addAction(c.action(id));
   }
   auto* view = menuBar()->addMenu("&View");
-  addAll(view, {"view.fitAll", "", "view.iso", "view.top", "view.bottom", "view.front", "view.back", "view.right", "view.left", "",
-                "view.perspective", "view.grid", "view.axes", "view.viewCube"});
+  addAll(view, {"view.fitAll", "", "view.iso", "view.front", "view.back", "view.top", "view.bottom", "view.right", "view.left", "",
+                "view.perspective", "view.grid", "view.axes", "view.viewCube", "view.meshTransparency"});
   auto* units = view->addMenu("Display Units");
   auto* unitGroup = new QActionGroup(this);
   for (const char* id : {"view.unitsMm", "view.unitsIn"}) {
@@ -433,8 +439,8 @@ void MainWindow::buildToolbars() {
   tb->setIconSize(QSize(24, 24));
   tb->setToolButtonStyle(Qt::ToolButtonIconOnly);
   addToolBar(Qt::LeftToolBarArea, tb);
-  for (const char* id : {"select.object", "select.vertex", "select.edge", "select.face", "", "view.fitAll", "view.iso", "view.top",
-                         "view.front", "view.right", "", "view.grid", "view.perspective", "", "help.commandSearch"}) {
+  for (const char* id : {"select.vertex", "select.edge", "select.face", "select.object", "", "view.fitAll", "view.iso", "view.front",
+                         "view.top", "view.right", "", "view.grid", "view.perspective", "", "help.commandSearch"}) {
     if (!*id) tb->addSeparator();
     else tb->addAction(c.action(id));
   }
@@ -464,7 +470,7 @@ void MainWindow::showShortcuts() {
   table->resizeColumnsToContents();
   table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
   v->addWidget(table);
-  auto* nav = new QLabel("Viewport: " + OcctViewWidget::navigationHint(prefs_.navigation) + ". Alt + left mouse emulates the middle button.");
+  auto* nav = new QLabel("Viewport: " + OcctViewWidget::navigationHint() + ". Alt + left mouse emulates the middle button.");
   nav->setWordWrap(true);
   nav->setObjectName("hint");
   v->addWidget(nav);
