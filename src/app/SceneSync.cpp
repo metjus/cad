@@ -54,6 +54,7 @@ void SceneSync::rebuild(const doc::Document& doc) {
     // Display with mode 0 so the object is registered with the selector;
     // displaying with -1 and activating later leaves sub-shape modes unpickable
     // (observed with OCCT 7.6).
+    if (!clip_.IsNull() && !isSketch) ais->AddClipPlane(clip_);
     ctx->Display(ais, AIS_Shaded, 0, false);
     if (isSketch && f->id() == activeSketch_) ctx->SetZLayer(ais, Graphic3d_ZLayerId_Topmost);
     owners_[ais.get()] = f->id();

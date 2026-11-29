@@ -13,6 +13,8 @@
 #include <GProp_GProps.hxx>
 
 #include <QApplication>
+#include <QDoubleSpinBox>
+#include <QComboBox>
 #include <QLineEdit>
 #include <QKeyEvent>
 #include <QDir>
@@ -74,7 +76,7 @@ struct Runner {
     check(pm.save(dir + "/" + name + ".png"), "screenshot " + name);
   }
   // Picks the centroid of a persistently named sub-shape of a feature body.
-  bool pickRef(const std::string& featureId, const std::string& ref) {
+  bool pickRef(const std::string& featureId, const std::string& ref, bool add = false) {
     w->viewport()->finishAnimation();
     const auto* f = w->document().feature(featureId);
     if (!f) return false;
@@ -86,7 +88,7 @@ struct Runner {
     else { BRepGProp::LinearProperties(*s, p); }
     gp_Pnt c = s->ShapeType() == TopAbs_VERTEX ? BRep_Tool_Pnt(*s) : p.CentreOfMass();
     QPoint px = w->viewport()->project(c.X(), c.Y(), c.Z());
-    w->viewport()->pickAtPixel(px.x(), px.y(), false);
+    w->viewport()->pickAtPixel(px.x(), px.y(), add);
     settle();
     return true;
   }
@@ -556,6 +558,41 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       w->viewport()->fitAll();
       r.settle();
       r.shot("20_revolve_symmetric_cut");
+
+      // ---- 0.2.7: measure and section view
+      w->newEmptyProject(false);
+      r.settle();
+      const std::string m1 = w->startSketch(kernel::SketchPlane::XY);
+      w->commands().trigger("sketch.rectangle");
+      w->sketchMode()->clickAt(0, 0);
+      w->sketchMode()->clickAt(40, 30);
+      w->sketchMode()->clickAt(60, 0);
+      w->sketchMode()->clickAt(80, 30);
+      w->finishSketch();
+      const std::string mb = w->addExtrude(m1, "20 mm", doc::ExtrudeOperation::NewBody, {}, &err);
+      w->commands().trigger("view.iso");
+      w->viewport()->fitAll();
+      w->commands().trigger("inspect.measure");
+      w->setSelectionMode(SelectionMode::Face);
+      r.pickRef(mb, "Extrude1.End.R1");
+      r.pickRef(mb, "Extrude1.End.R2", true);
+      const auto mm = w->measureRefs(w->selection());
+      r.check(w->selection().size() == 2 && mm.ok() && std::abs(mm.distance - 20) < 1e-6 && mm.hasAngle && std::abs(mm.angleDeg) < 1e-6,
+              QString("measure two top faces: distance %1 mm, angle %2 (%3 picked)").arg(mm.distance).arg(mm.angleDeg).arg(w->selection().size()));
+      r.shot("21_measure");
+      w->commands().trigger("inspect.measure");
+      w->setSelectionMode(SelectionMode::Object);
+      w->commands().trigger("inspect.section");
+      if (auto* box = w->findChild<QComboBox*>("sectionPlane")) box->setCurrentIndex(1);
+      if (auto* off = w->findChild<QDoubleSpinBox*>("sectionOffset")) off->setValue(15);
+      r.settle();
+      auto pres = w->scene().bodyPresentation(mb);
+      r.check(w->sectionOn() && !pres.IsNull() && !pres->ClipPlanes().IsNull() && pres->ClipPlanes()->Size() == 1,
+              "section view clips the bodies");
+      r.shot("22_section");
+      w->commands().trigger("inspect.section");
+      pres = w->scene().bodyPresentation(mb);
+      r.check(!w->sectionOn() && (pres->ClipPlanes().IsNull() || pres->ClipPlanes()->Size() == 0), "closing the section shows the whole body");
     }
     std::printf("SMOKE TEST %s (%d failure(s))\n", r.failures ? "FAILED" : "PASSED", r.failures);
     QApplication::exit(r.failures ? 1 : 0);

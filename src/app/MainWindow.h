@@ -6,6 +6,8 @@
 #include "app/SceneSync.h"
 
 #include <Graphic3d_Camera.hxx>
+#include <Graphic3d_ClipPlane.hxx>
+#include "kernel/Measure.h"
 #include <functional>
 #include "core/Units.h"
 #include "document/Document.h"
@@ -29,6 +31,12 @@ class QToolButton;
 class QLockFile;
 class QMenu;
 class QToolBar;
+
+class QDoubleSpinBox;
+class QCheckBox;
+class QComboBox;
+class QLabel;
+class QDockWidget;
 
 namespace hcad::app {
 
@@ -84,6 +92,12 @@ public:
   QString exportFile(const QString& path, ExportFormat format, int stlQuality = 1, bool ascii = false,
                      int* triangles = nullptr);
   void exportDialog(ExportFormat format);
+
+  // ---- Inspect
+  kernel::Measurement measureRefs(const std::vector<SelectionRef>& refs) const;
+  // Section view: plane 0 = XY, 1 = XZ, 2 = YZ; `offset` along its normal.
+  void setSection(bool on, int plane = 0, double offset = 0, bool flip = false);
+  bool sectionOn() const { return sectionOn_; }
   QString projectPath() const { return filePath_; }
   QStringList recentFiles() const;
   // Offers autosaved work of a session that did not end normally. Returns
@@ -230,6 +244,18 @@ private:
   int sketchSavedActive_ = -1;
   DragHandle* handle_ = nullptr;
   SketchEditor* sketchEdit_ = nullptr;
+  void buildInspectDocks();
+  void refreshMeasure();
+  void clearMeasureGraphics();
+  QDockWidget* measureDock_ = nullptr;
+  QDockWidget* sectionDock_ = nullptr;
+  QLabel* measureText_ = nullptr;
+  QComboBox* sectionPlaneBox_ = nullptr;
+  QDoubleSpinBox* sectionOffset_ = nullptr;
+  QCheckBox* sectionFlip_ = nullptr;
+  std::vector<Handle(AIS_InteractiveObject)> measureGraphics_;
+  Handle(Graphic3d_ClipPlane) sectionPlane_;
+  bool sectionOn_ = false;
   std::string handleFeature_, handleKey_;
   std::function<void(const QString&)> handleSync_; // updates the editor's text field
   bool handleGeometry(const std::string& featureId, gp_Pnt& base, gp_Dir& dir, std::string& key, double& min) const;

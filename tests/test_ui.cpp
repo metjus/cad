@@ -514,6 +514,22 @@ TEST(MainWindow, RevolveFromTheUi) {
   EXPECT_EQ(x->summary().find("both sides") != std::string::npos, true);
 }
 
+TEST(MainWindow, MeasureAndSectionCommands) {
+  MainWindow w(Preferences{});
+  w.openExampleProject();
+  ASSERT_NE(w.commands().action("inspect.measure"), nullptr);
+  ASSERT_NE(w.commands().action("inspect.section"), nullptr);
+  const auto m = w.measureRefs({{"Fillet1", "Box1.Top"}});
+  ASSERT_TRUE(m.ok()) << m.error;
+  ASSERT_FALSE(m.rows.empty());
+  EXPECT_EQ(m.rows.front().first, "Area");
+  EXPECT_FALSE(w.measureRefs({}).ok());
+  w.setSection(true, 1, 5);
+  EXPECT_TRUE(w.sectionOn());
+  w.setSection(false);
+  EXPECT_FALSE(w.sectionOn());
+}
+
 TEST(MainWindow, UndoRedoAndUnsavedChanges) {
   MainWindow w(Preferences{});
   w.newEmptyProject(false);

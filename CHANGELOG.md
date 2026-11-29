@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.7-alpha — unreleased
+
+Inspect tools.
+
+- Inspect > Measure (M) opens a Measure panel that follows the selection.
+  One item: point position, edge length (radius and diameter for arcs),
+  face area (radius for cylinders, normal for flat faces), body volume and
+  area. Two items (Shift+click the second): minimum distance with its X/Y/Z
+  parts, drawn as a dashed line with the value in the view, and the angle
+  between two flat faces or two straight edges.
+- Inspect > Section View (Ctrl+Shift+C) cuts the view with the XY, XZ or YZ
+  plane at an offset; the cut faces are filled in orange. Only the view is
+  cut, the model stays as it is.
+
 ## 0.2.6-alpha — unreleased
 
 More ways to make solids from a sketch.

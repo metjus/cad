@@ -27,6 +27,7 @@ add_library(hcad_kernel STATIC
   kernel/MeshBridge.cpp
   kernel/Sketch.cpp
   kernel/Export.cpp
+  kernel/Measure.cpp
 )
 # Data exchange toolkits were renamed in OCCT 7.8 (TKDE*).
 if(OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.8)
@@ -64,6 +65,7 @@ if(HCAD_BUILD_APP)
     app/MainWindow.cpp app/MainWindow.h
     app/MainWindowProject.cpp
     app/MainWindowExport.cpp
+    app/MainWindowInspect.cpp
     app/CrashHandler.cpp app/CrashHandler.h
     app/SketchMode.cpp app/SketchMode.h
     app/SketchEditor.cpp app/SketchEditor.h

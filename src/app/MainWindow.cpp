@@ -146,7 +146,10 @@ MainWindow::MainWindow(const Preferences& prefs) : prefs_(prefs) {
 MainWindow::~MainWindow() {
   // Docks are hidden while the window is torn down; their visibility signal
   // must not reach commands whose state lambdas read the (destroyed) document.
-  for (auto* d : {browserDock_, propsDock_, timelineDock_}) disconnect(d, nullptr, commands_, nullptr);
+  for (auto* d : {browserDock_, propsDock_, timelineDock_, measureDock_, sectionDock_})
+    if (d) disconnect(d, nullptr, commands_, nullptr);
+  if (measureDock_) disconnect(measureDock_, nullptr, this, nullptr);
+  if (sectionDock_) disconnect(sectionDock_, nullptr, this, nullptr);
   if (sketch_) view_->setTool(nullptr);
 }
 
@@ -309,6 +312,7 @@ void MainWindow::buildUi() {
   timelineDock_->setWidget(tlScroll);
   timelineDock_->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
   addDockWidget(Qt::BottomDockWidgetArea, timelineDock_);
+  buildInspectDocks();
   connect(timeline_, &TimelineWidget::stepClicked, this, [this](const QString& id) { showFeature(id.toStdString()); });
   connect(timeline_, &TimelineWidget::stepDoubleClicked, this, [this](const QString& id) {
     const std::string fid = id.toStdString();
@@ -578,6 +582,14 @@ void MainWindow::registerCommands() {
                 QKeySequence("Ctrl+2"), "view-parameters", true, [this] { propsDock_->setVisible(!propsDock_->isVisible()); }};
   pp.checked = [this] { return propsDock_->isVisible(); };
   c.add(std::move(pp));
+  CommandDef meas{"inspect.measure", "Measure", "Distance, angle, length, area or volume of one or two picked items", "Inspect",
+                  QKeySequence("M"), "inspect-measure", true, [this] { measureDock_->setVisible(!measureDock_->isVisible()); }};
+  meas.checked = [this] { return measureDock_ && measureDock_->isVisible(); };
+  c.add(std::move(meas));
+  CommandDef sec{"inspect.section", "Section View", "Cut the view with a plane to look inside the bodies (the model is not changed)",
+                 "Inspect", QKeySequence("Ctrl+Shift+C"), "inspect-section", true, [this] { sectionDock_->setVisible(!sectionDock_->isVisible()); }};
+  sec.checked = [this] { return sectionDock_ && sectionDock_->isVisible(); };
+  c.add(std::move(sec));
   CommandDef tl{"view.timelinePanel", "Timeline", "Show or hide the timeline of modelling steps at the bottom", "Window",
                 QKeySequence("Ctrl+3"), "view-history", true, [this] { timelineDock_->setVisible(!timelineDock_->isVisible()); }};
   tl.checked = [this] { return timelineDock_->isVisible(); };
@@ -635,6 +647,7 @@ void MainWindow::buildMenus() {
     unitGroup->addAction(c.action(id));
     units->addAction(c.action(id));
   }
+  addAll(menuBar()->addMenu("&Inspect"), {"inspect.measure", "inspect.section"});
   addAll(menuBar()->addMenu("&Window"), {"view.browserPanel", "view.propertiesPanel", "view.timelinePanel"});
   addAll(menuBar()->addMenu("&Help"), {"help.commandSearch", "help.shortcuts", "help.welcome", "", "help.checkUpdates", "help.openLogs", "",
                                        "help.about"});
@@ -1055,6 +1068,7 @@ QString MainWindow::selectionText() const {
 void MainWindow::onViewportSelection() {
   if (!view_->isReady()) return;
   selection_ = scene_->currentSelection(doc_);
+  refreshMeasure();
   if (selection_.empty()) {
     selLabel_->setText("Nothing selected");
     selectionInfo_->setText(QString("<span style='color:#8a8e94'>Click geometry in the viewport. Current mode: <b>%1</b>.</span>")

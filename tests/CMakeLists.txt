@@ -8,6 +8,7 @@ add_executable(hcad_tests
   test_fuzzy.cpp
   test_sketch.cpp
   test_export.cpp
+  test_measure.cpp
   test_document_io.cpp
 )
 target_link_libraries(hcad_tests PRIVATE hcad_document GTest::gtest GTest::gtest_main)
