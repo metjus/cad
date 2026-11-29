@@ -85,6 +85,11 @@ json featureToJson(const Feature& f) {
     j["operation"] = toString(x->operation);
     if (!x->targetId.empty()) j["target"] = x->targetId;
     if (x->isFaceMode()) j["face"] = x->faceRef;
+    if (x->extent() != ExtrudeExtent::OneSide) j["extent"] = toString(x->extent());
+  } else if (const auto* rv = dynamic_cast<const RevolveFeature*>(&f)) {
+    j["axis"] = toString(rv->axis);
+    j["operation"] = toString(rv->operation);
+    if (!rv->targetId.empty()) j["target"] = rv->targetId;
   }
   return j;
 }
@@ -130,7 +135,16 @@ std::unique_ptr<Feature> featureFromJson(const json& j, std::string& err) {
     if (!extrudeOperationFromString(j.value("operation", "New Body"), op)) { err = id + ": unknown extrude operation"; return nullptr; }
     auto x = std::make_unique<ExtrudeFeature>(id, input, "10 mm", op, j.value("target", ""));
     x->faceRef = j.value("face", "");
+    ExtrudeExtent ext = ExtrudeExtent::OneSide;
+    if (!extrudeExtentFromString(j.value("extent", "One Side"), ext)) { err = id + ": unknown extrude extent"; return nullptr; }
+    x->setExtent(ext);
     f = std::move(x);
+  } else if (type == "Revolve") {
+    ExtrudeOperation op = ExtrudeOperation::NewBody;
+    if (!extrudeOperationFromString(j.value("operation", "New Body"), op)) { err = id + ": unknown revolve operation"; return nullptr; }
+    RevolveAxis ax;
+    if (!revolveAxisFromString(j.value("axis", ""), ax)) { err = id + ": unknown revolve axis"; return nullptr; }
+    f = std::make_unique<RevolveFeature>(id, input, ax, "360", op, j.value("target", ""));
   } else {
     err = "Unknown feature type '" + type + "' (" + id + "). The file was probably made by a newer HybridCAD.";
     return nullptr;

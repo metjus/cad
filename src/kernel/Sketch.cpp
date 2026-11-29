@@ -10,6 +10,10 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <gp_Lin.hxx>
 #include <BRep_Builder.hxx>
 #include <ElSLib.hxx>
 #include <Precision.hxx>
@@ -421,33 +425,87 @@ OpResult makeSketchFaces(const gp_Ax3& frame, const std::vector<Profile2D>& prof
   return r;
 }
 
-OpResult extrudeFaces(const NamedShape& sketch, const gp_Dir& normal, double distance, const std::string& tag) {
-  OpResult r;
-  if (sketch.isNull() || sketch.namedFaces().empty()) { r.error = "The sketch has no closed profiles"; return r; }
-  if (std::abs(distance) <= Precision::Confusion()) { r.error = "Extrude distance must not be zero"; return r; }
-  try {
-    BRepPrimAPI_MakePrism mk(sketch.shape(), gp_Vec(normal) * distance);
-    mk.Build();
-    if (!mk.IsDone()) { r.error = "OCCT failed to extrude the sketch"; return r; }
-    const TopoDS_Shape root = unwrapSingleSolid(mk.Shape());
-    NamedShape out(root);
+namespace {
+// Copies a named sketch shape moved by `t`, keeping the names.
+NamedShape translatedSketch(const NamedShape& sketch, const gp_Vec& t) {
+  if (t.Magnitude() <= Precision::Confusion()) return sketch;
+  gp_Trsf tr;
+  tr.SetTranslation(t);
+  BRepBuilderAPI_Transform mk(sketch.shape(), tr, true);
+  NamedShape out(mk.Shape());
+  for (const auto& [name, face] : sketch.namedFaces()) {
+    const TopoDS_Shape m = mk.ModifiedShape(face);
+    if (!m.IsNull() && m.ShapeType() == TopAbs_FACE) out.nameFace(name, TopoDS::Face(m));
+  }
+  for (const auto& [name, edge] : sketch.namedEdges()) {
+    const TopoDS_Shape m = mk.ModifiedShape(edge);
+    if (!m.IsNull() && m.ShapeType() == TopAbs_EDGE) out.nameEdge(name, TopoDS::Edge(m));
+  }
+  return out;
+}
+
+// Names caps and side faces of a sweep (prism or revolution).
+template <class Sweep>
+void nameSweep(NamedShape& out, Sweep& mk, const NamedShape& sketch, const std::string& tag, bool caps) {
+  if (caps)
     for (const auto& [name, face] : sketch.namedFaces()) {
       const std::string prof = profilePart(name);
       const TopoDS_Shape first = mk.FirstShape(face), last = mk.LastShape(face);
       if (!first.IsNull() && first.ShapeType() == TopAbs_FACE) out.nameFace(tag + ".Start." + prof, TopoDS::Face(first));
       if (!last.IsNull() && last.ShapeType() == TopAbs_FACE) out.nameFace(tag + ".End." + prof, TopoDS::Face(last));
     }
-    for (const auto& [name, edge] : sketch.namedEdges()) {
-      const TopTools_ListOfShape& gen = mk.Generated(edge);
-      int k = 0;
-      for (TopTools_ListOfShape::Iterator it(gen); it.More(); it.Next(), ++k) {
-        if (it.Value().ShapeType() != TopAbs_FACE) continue;
-        std::string nm = tag + "." + name;
-        if (gen.Extent() > 1) nm += "#" + std::to_string(k + 1);
-        out.nameFace(nm, TopoDS::Face(it.Value()));
-      }
+  for (const auto& [name, edge] : sketch.namedEdges()) {
+    const TopTools_ListOfShape& gen = mk.Generated(edge);
+    int k = 0;
+    for (TopTools_ListOfShape::Iterator it(gen); it.More(); it.Next(), ++k) {
+      if (it.Value().ShapeType() != TopAbs_FACE) continue;
+      std::string nm = tag + "." + name;
+      if (gen.Extent() > 1) nm += "#" + std::to_string(k + 1);
+      out.nameFace(nm, TopoDS::Face(it.Value()));
     }
+  }
+}
+} // namespace
+
+OpResult extrudeFaces(const NamedShape& sketch0, const gp_Dir& normal, double distance, const std::string& tag, double start) {
+  OpResult r;
+  if (sketch0.isNull() || sketch0.namedFaces().empty()) { r.error = "The sketch has no closed profiles"; return r; }
+  if (std::abs(distance) <= Precision::Confusion()) { r.error = "Extrude distance must not be zero"; return r; }
+  try {
+    const NamedShape sketch = translatedSketch(sketch0, gp_Vec(normal) * start);
+    BRepPrimAPI_MakePrism mk(sketch.shape(), gp_Vec(normal) * distance);
+    mk.Build();
+    if (!mk.IsDone()) { r.error = "OCCT failed to extrude the sketch"; return r; }
+    const TopoDS_Shape root = unwrapSingleSolid(mk.Shape());
+    NamedShape out(root);
+    nameSweep(out, mk, sketch, tag, true);
     if (!isValidSolid(root)) { r.error = "Extrude produced an invalid solid"; return r; }
+    r.shape = out;
+  } catch (const Standard_Failure& e) {
+    r.error = std::string("Kernel exception: ") + e.GetMessageString();
+  }
+  return r;
+}
+
+OpResult revolveFaces(const NamedShape& sketch, const gp_Ax1& axis, double angleDeg, const std::string& tag) {
+  OpResult r;
+  if (sketch.isNull() || sketch.namedFaces().empty()) { r.error = "The sketch has no closed profiles"; return r; }
+  if (std::abs(angleDeg) < 1e-6 || std::abs(angleDeg) > 360 + 1e-9) { r.error = "Revolve angle must be between 0 and 360 degrees"; return r; }
+  // The profiles must lie strictly on one side of the axis.
+  {
+    BRepBuilderAPI_MakeEdge axisEdge(gp_Lin(axis), -1e5, 1e5);
+    BRepExtrema_DistShapeShape dist(sketch.shape(), axisEdge.Edge());
+    if (dist.IsDone() && dist.Value() < 1e-6) { r.error = "The profile touches or crosses the axis"; return r; }
+  }
+  try {
+    const bool full = std::abs(std::abs(angleDeg) - 360) < 1e-9;
+    BRepPrimAPI_MakeRevol mk(sketch.shape(), axis, angleDeg * M_PI / 180.0, true);
+    mk.Build();
+    if (!mk.IsDone()) { r.error = "OCCT failed to revolve the sketch"; return r; }
+    const TopoDS_Shape root = unwrapSingleSolid(mk.Shape());
+    NamedShape out(root);
+    nameSweep(out, mk, sketch, tag, !full);
+    if (!isValidSolid(root)) { r.error = "Revolve produced an invalid solid"; return r; }
     r.shape = out;
   } catch (const Standard_Failure& e) {
     r.error = std::string("Kernel exception: ") + e.GetMessageString();

@@ -210,3 +210,40 @@ TEST(DocumentIO, SketchOnFaceAndPressPull) {
   ASSERT_EQ(d.recompute().failed, 0);
   EXPECT_NEAR(volume(d.feature("Extrude3")), 100 * 50 * 10 - hole - 100 * 10 * 5, 1e-3);
 }
+
+TEST(DocumentIO, ExtrudeDirectionsAndRevolveRoundTrip) {
+  Document d;
+  auto* s = d.addFeature(std::make_unique<SketchFeature>("Sketch1", kernel::SketchPlane::XY));
+  s->addRectangle("10 mm", "0 mm", "10 mm", "5 mm");
+  auto* x = d.addFeature(std::make_unique<ExtrudeFeature>("Extrude1", "Sketch1", "4 mm"));
+  x->setExtent(ExtrudeExtent::Symmetric);
+  ASSERT_EQ(d.recompute().failed, 0);
+  EXPECT_NEAR(volume(d.feature("Extrude1")), 50 * 8, 1e-6);
+  EXPECT_EQ(x->param("Distance2"), nullptr);
+  x->setExtent(ExtrudeExtent::TwoSides, "6 mm");
+  ASSERT_NE(x->param("Distance2"), nullptr);
+  ASSERT_EQ(d.recompute().failed, 0);
+  EXPECT_NEAR(volume(d.feature("Extrude1")), 50 * 10, 1e-6);
+  x->param("Distance2")->expression = "-4 mm"; // both distances cancel out
+  EXPECT_EQ(d.recompute().failed, 1);
+  x->param("Distance2")->expression = "6 mm";
+
+  auto* s2 = d.addFeature(std::make_unique<SketchFeature>("Sketch2", kernel::SketchPlane::XZ));
+  s2->addRectangle("30 mm", "0 mm", "5 mm", "10 mm");
+  d.addFeature(std::make_unique<RevolveFeature>("Revolve1", "Sketch2", RevolveAxis::SketchV, "180 deg"));
+  auto rep = d.recompute();
+  ASSERT_EQ(rep.failed, 0) << (rep.messages.empty() ? "" : rep.messages.front());
+  EXPECT_NEAR(volume(d.feature("Revolve1")), M_PI * (35 * 35 - 30 * 30) * 10 / 2, 1e-3);
+
+  const std::string text = toJsonText(d, true);
+  Document e;
+  ASSERT_EQ(fromJsonText(e, text), "");
+  ASSERT_EQ(e.recompute().failed, 0);
+  auto* ex = static_cast<ExtrudeFeature*>(e.feature("Extrude1"));
+  EXPECT_EQ(ex->extent(), ExtrudeExtent::TwoSides);
+  EXPECT_EQ(ex->param("Distance2")->expression, "6 mm");
+  auto* rv = static_cast<RevolveFeature*>(e.feature("Revolve1"));
+  EXPECT_EQ(rv->axis, RevolveAxis::SketchV);
+  EXPECT_EQ(rv->param("Angle")->expression, "180 deg");
+  EXPECT_NEAR(volume(e.feature("Revolve1")), volume(d.feature("Revolve1")), 1e-6);
+}

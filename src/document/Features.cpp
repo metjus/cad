@@ -285,6 +285,30 @@ std::string SketchFeature::execute(const FeatureContext& ctx) {
 }
 
 // ---------------------------------------------------------------- Extrude
+const char* toString(ExtrudeExtent e) {
+  switch (e) {
+  case ExtrudeExtent::OneSide: return "One Side";
+  case ExtrudeExtent::Symmetric: return "Symmetric";
+  case ExtrudeExtent::TwoSides: return "Two Sides";
+  }
+  return "One Side";
+}
+
+bool extrudeExtentFromString(const std::string& s, ExtrudeExtent& out) {
+  for (auto e : {ExtrudeExtent::OneSide, ExtrudeExtent::Symmetric, ExtrudeExtent::TwoSides})
+    if (s == toString(e)) { out = e; return true; }
+  return false;
+}
+
+void ExtrudeFeature::setExtent(ExtrudeExtent e, std::string distance2) {
+  extent_ = e;
+  const bool has = param("Distance2") != nullptr;
+  if (e == ExtrudeExtent::TwoSides && !has) addParam("Distance2", "Other side", ParamKind::Length, std::move(distance2));
+  if (e != ExtrudeExtent::TwoSides && has)
+    params_.erase(std::remove_if(params_.begin(), params_.end(), [](const FeatureParam& p) { return p.key == "Distance2"; }),
+                  params_.end());
+}
+
 const char* toString(ExtrudeOperation op) {
   switch (op) {
   case ExtrudeOperation::NewBody: return "New Body";
@@ -338,8 +362,15 @@ std::string ExtrudeFeature::summary() const {
                   operation == ExtrudeOperation::Cut ? "Push" : "Pull", inputId().c_str(), value("Distance"));
     return b;
   }
-  std::snprintf(b, sizeof b, "Extrude %.2f mm (%s%s%s)", value("Distance"), toString(operation),
-                operation == ExtrudeOperation::NewBody ? "" : " with ", targetId.c_str());
+  if (extent_ == ExtrudeExtent::Symmetric)
+    std::snprintf(b, sizeof b, "Extrude %.2f mm both sides (%s%s%s)", value("Distance"), toString(operation),
+                  operation == ExtrudeOperation::NewBody ? "" : " with ", targetId.c_str());
+  else if (extent_ == ExtrudeExtent::TwoSides)
+    std::snprintf(b, sizeof b, "Extrude %.2f / %.2f mm (%s%s%s)", value("Distance"), value("Distance2"), toString(operation),
+                  operation == ExtrudeOperation::NewBody ? "" : " with ", targetId.c_str());
+  else
+    std::snprintf(b, sizeof b, "Extrude %.2f mm (%s%s%s)", value("Distance"), toString(operation),
+                  operation == ExtrudeOperation::NewBody ? "" : " with ", targetId.c_str());
   return b;
 }
 
@@ -369,7 +400,74 @@ std::string ExtrudeFeature::execute(const FeatureContext& ctx) {
   if (sketch->result.body.isNull()) return "Sketch '" + inputId() + "' has no profiles";
   if (operation != ExtrudeOperation::NewBody && targetId.empty())
     return std::string(toString(operation)) + " needs a target body";
-  auto tool = kernel::extrudeFaces(sketch->result.body, sketch->frame().Direction(), value("Distance"), id());
+  double start = 0, length = value("Distance");
+  if (extent_ == ExtrudeExtent::Symmetric) {
+    if (length <= 0) return "A symmetric extrude needs a positive distance";
+    start = -length;
+    length *= 2;
+  } else if (extent_ == ExtrudeExtent::TwoSides) {
+    start = -value("Distance2");
+    length = value("Distance") + value("Distance2");
+    if (length <= 1e-9) return "The two distances must add up to more than zero";
+  }
+  auto tool = kernel::extrudeFaces(sketch->result.body, sketch->frame().Direction(), length, id(), start);
+  if (!tool.ok()) return tool.error;
+  if (operation == ExtrudeOperation::NewBody) {
+    result.body = tool.shape;
+    return {};
+  }
+  const Feature* target = ctx.findFeature(targetId);
+  if (!target || target->result.body.isNull()) return "Target body '" + targetId + "' is not available";
+  const auto op = operation == ExtrudeOperation::Join  ? kernel::BooleanOp::Join
+                  : operation == ExtrudeOperation::Cut ? kernel::BooleanOp::Cut
+                                                       : kernel::BooleanOp::Intersect;
+  auto r = kernel::combine(target->result.body, tool.shape, op);
+  if (!r.ok()) return r.error;
+  result.body = r.shape;
+  return {};
+}
+
+// ---------------------------------------------------------------- Revolve
+const char* toString(RevolveAxis a) { return a == RevolveAxis::SketchU ? "Sketch U" : "Sketch V"; }
+
+bool revolveAxisFromString(const std::string& s, RevolveAxis& out) {
+  if (s == "Sketch U") { out = RevolveAxis::SketchU; return true; }
+  if (s == "Sketch V") { out = RevolveAxis::SketchV; return true; }
+  return false;
+}
+
+RevolveFeature::RevolveFeature(std::string id, std::string sketchId, RevolveAxis a, std::string angle, ExtrudeOperation op,
+                               std::string target)
+  : Feature(std::move(id), "Revolve"), axis(a), operation(op), targetId(std::move(target)) {
+  setInputId(std::move(sketchId));
+  addParam("Angle", "Angle (deg)", ParamKind::Angle, std::move(angle));
+}
+
+gp_Ax1 RevolveFeature::axisFor(const gp_Ax3& frame, RevolveAxis a) {
+  return gp_Ax1(frame.Location(), a == RevolveAxis::SketchU ? frame.XDirection() : frame.YDirection());
+}
+
+std::vector<std::string> RevolveFeature::dependencies() const {
+  auto d = Feature::dependencies();
+  if (operation != ExtrudeOperation::NewBody && !targetId.empty()) d.push_back(targetId);
+  return d;
+}
+
+std::string RevolveFeature::passThroughId() const { return operation == ExtrudeOperation::NewBody ? std::string() : targetId; }
+
+std::string RevolveFeature::summary() const {
+  char b[320];
+  std::snprintf(b, sizeof b, "Revolve %.1f deg about %s (%s%s%s)", value("Angle"), toString(axis), toString(operation),
+                operation == ExtrudeOperation::NewBody ? "" : " with ", targetId.c_str());
+  return b;
+}
+
+std::string RevolveFeature::execute(const FeatureContext& ctx) {
+  const auto* sketch = dynamic_cast<const SketchFeature*>(ctx.findFeature(inputId()));
+  if (!sketch) return "Revolve needs a sketch as its input";
+  if (sketch->result.body.isNull()) return "Sketch '" + inputId() + "' has no profiles";
+  if (operation != ExtrudeOperation::NewBody && targetId.empty()) return std::string(toString(operation)) + " needs a target body";
+  auto tool = kernel::revolveFaces(sketch->result.body, axisFor(sketch->frame(), axis), value("Angle"), id());
   if (!tool.ok()) return tool.error;
   if (operation == ExtrudeOperation::NewBody) {
     result.body = tool.shape;

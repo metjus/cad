@@ -484,6 +484,36 @@ TEST(SketchEditing, SelectMoveReshapeDeleteAndDimensions) {
   w.finishSketch();
 }
 
+TEST(MainWindow, RevolveFromTheUi) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  EXPECT_TRUE(w.commands().action("create.revolve")->isEnabled());
+  const std::string sk = w.startSketch(hcad::kernel::SketchPlane::XZ);
+  w.sketchMode()->clickAt(20, 0);
+  w.sketchMode()->clickAt(25, 30);
+  EXPECT_FALSE(w.commands().action("create.revolve")->isEnabled()); // not inside a sketch
+  w.finishSketch();
+  // Prompts are off in tests: the command picks the free axis and turns 360 degrees.
+  ASSERT_TRUE(w.commands().trigger("create.revolve"));
+  const auto tips = w.document().tipFeatures();
+  ASSERT_EQ(tips.size(), 1u);
+  const auto* rv = dynamic_cast<const hcad::doc::RevolveFeature*>(tips[0]);
+  ASSERT_NE(rv, nullptr);
+  EXPECT_EQ(rv->status, hcad::doc::FeatureStatus::Ok) << rv->error;
+  EXPECT_EQ(rv->axis, hcad::doc::RevolveAxis::SketchV);
+  std::string err;
+  const std::string sk2 = w.startSketch(hcad::kernel::SketchPlane::XY);
+  w.sketchMode()->clickAt(-5, -5);
+  w.sketchMode()->clickAt(5, 5);
+  w.finishSketch();
+  const std::string ex = w.addExtrude(sk2, "3 mm", hcad::doc::ExtrudeOperation::NewBody, {}, &err);
+  auto* x = static_cast<hcad::doc::ExtrudeFeature*>(w.document().feature(ex));
+  x->setExtent(hcad::doc::ExtrudeExtent::Symmetric);
+  w.recomputeAndRefresh();
+  EXPECT_EQ(x->status, hcad::doc::FeatureStatus::Ok) << x->error;
+  EXPECT_EQ(x->summary().find("both sides") != std::string::npos, true);
+}
+
 TEST(MainWindow, UndoRedoAndUnsavedChanges) {
   MainWindow w(Preferences{});
   w.newEmptyProject(false);

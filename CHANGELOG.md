@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.6-alpha — unreleased
+
+More ways to make solids from a sketch.
+
+- Extrude has a Direction: One Side, Symmetric (Distance to both sides) or
+  Two Sides (a second distance for the other side). It can be changed
+  later in Properties.
+- Create > Revolve… (Shift+R) turns the sketch profiles about the sketch's
+  horizontal or vertical axis, by any angle up to 360 degrees, as a new body
+  or joined with / cut from a body. A profile that touches or crosses the
+  axis is rejected with a clear message.
+- Angles accept "deg" (e.g. "90 deg").
+- Project format 3 (older versions refuse files that use these features).
+
 ## 0.2.5-alpha — unreleased
 
 Editing sketches in the viewport.

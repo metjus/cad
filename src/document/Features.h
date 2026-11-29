@@ -100,6 +100,13 @@ enum class ExtrudeOperation { NewBody, Join, Cut, Intersect };
 const char* toString(ExtrudeOperation op);
 bool extrudeOperationFromString(const std::string& s, ExtrudeOperation& out);
 
+// One side: Distance along the sketch normal (negative = other side).
+// Symmetric: Distance to both sides (total 2 x Distance).
+// Two sides: Distance along the normal and "Distance2" the other way.
+enum class ExtrudeExtent { OneSide, Symmetric, TwoSides };
+const char* toString(ExtrudeExtent e);
+bool extrudeExtentFromString(const std::string& s, ExtrudeExtent& out);
+
 // Pushes every face of a sketch along the sketch normal. Join / Cut /
 // Intersect combine the result with an earlier body (`targetId`).
 //
@@ -122,10 +129,42 @@ public:
     else if (targetId == from) targetId = to;                    // the input is a sketch, never a body
   }
   bool isFaceMode() const { return !faceRef.empty(); }
+  // Sketch mode only. Two sides adds the "Distance2" parameter.
+  void setExtent(ExtrudeExtent e, std::string distance2 = "10 mm");
+  ExtrudeExtent extent() const { return extent_; }
 
   ExtrudeOperation operation;
   std::string targetId; // sketch mode only
   std::string faceRef;  // face mode only
+
+private:
+  ExtrudeExtent extent_ = ExtrudeExtent::OneSide;
+};
+
+// Turns all profiles of a sketch about one of the sketch axes (U = the
+// sketch's horizontal axis, V = its vertical axis, both through the sketch
+// origin) by Angle degrees. Join / Cut / Intersect as for Extrude.
+enum class RevolveAxis { SketchU, SketchV };
+const char* toString(RevolveAxis a);
+bool revolveAxisFromString(const std::string& s, RevolveAxis& out);
+
+class RevolveFeature : public Feature {
+public:
+  RevolveFeature(std::string id, std::string sketchId, RevolveAxis axis, std::string angle = "360",
+                 ExtrudeOperation op = ExtrudeOperation::NewBody, std::string targetId = {});
+  std::string summary() const override;
+  std::string execute(const FeatureContext& ctx) override;
+  std::vector<std::string> dependencies() const override;
+  std::string passThroughId() const override;
+  void replaceBodyDependency(const std::string& from, const std::string& to) override {
+    if (targetId == from) targetId = to;
+  }
+  // The axis in model space for a sketch frame.
+  static gp_Ax1 axisFor(const gp_Ax3& frame, RevolveAxis a);
+
+  RevolveAxis axis;
+  ExtrudeOperation operation;
+  std::string targetId;
 };
 
 } // namespace hcad::doc

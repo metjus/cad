@@ -481,6 +481,10 @@ void MainWindow::registerCommands() {
                  "feature-fillet", false, [this] { edgeBlendDialog(doc::EdgeBlendFeature::Kind::Fillet); }};
   fil.enabled = [this] { return !inSketch(); };
   c.add(std::move(fil));
+  CommandDef rev{"create.revolve", "Revolve…", "Turn the sketch profiles about a sketch axis (lathe-like parts)", "Create",
+                 QKeySequence("Shift+R"), "feature-revolve", false, [this] { revolveDialog(); }};
+  rev.enabled = [this] { return !inSketch(); };
+  c.add(std::move(rev));
   CommandDef cha{"create.chamfer", "Chamfer…", "Bevel the selected edges (select edges with 2 first)", "Create", QKeySequence("Ctrl+B"),
                  "feature-chamfer", false, [this] { edgeBlendDialog(doc::EdgeBlendFeature::Kind::Chamfer); }};
   cha.enabled = [this] { return !inSketch(); };
@@ -614,7 +618,7 @@ void MainWindow::buildMenus() {
   rebuildRecentMenu();
   addAll(menuBar()->addMenu("&Edit"), {"edit.undo", "edit.redo", "", "edit.deleteStep", "edit.suppress", "", "edit.rollToEnd",
                                        "edit.deleteAfterMarker"});
-  addAll(menuBar()->addMenu("&Create"), {"create.sketch", "create.extrude", "", "create.fillet", "create.chamfer"});
+  addAll(menuBar()->addMenu("&Create"), {"create.sketch", "create.extrude", "create.revolve", "", "create.fillet", "create.chamfer"});
   addAll(menuBar()->addMenu("S&ketch"), {"sketch.select", "sketch.rectangle", "sketch.circle", "sketch.polygon", "", "sketch.finish"});
   auto* select = menuBar()->addMenu("&Select");
   auto* modeGroup = new QActionGroup(this);
@@ -659,7 +663,7 @@ void MainWindow::buildToolbars() {
   model->setMovable(false);
   model->setIconSize(QSize(24, 24));
   addToolBar(Qt::TopToolBarArea, model);
-  for (const char* id : {"file.open", "file.save", "", "edit.undo", "edit.redo", "", "create.sketch", "create.extrude", "create.fillet",
+  for (const char* id : {"file.open", "file.save", "", "edit.undo", "edit.redo", "", "create.sketch", "create.extrude", "create.revolve", "create.fillet",
                          "create.chamfer"}) {
     if (!*id) model->addSeparator();
     else model->addAction(c.action(id));
@@ -938,7 +942,46 @@ void MainWindow::refreshProperties() {
       if (ex->operation != doc::ExtrudeOperation::NewBody) op += " with " + QString::fromStdString(ex->targetId);
       featureForm_->addRow("Operation", new QLabel(op));
       featureForm_->addRow("Sketch", new QLabel(QString::fromStdString(ex->inputId())));
+      auto* dirBox = new QComboBox;
+      dirBox->setObjectName("propExtent");
+      for (auto x : {doc::ExtrudeExtent::OneSide, doc::ExtrudeExtent::Symmetric, doc::ExtrudeExtent::TwoSides})
+        dirBox->addItem(doc::toString(x), static_cast<int>(x));
+      dirBox->setCurrentIndex(static_cast<int>(ex->extent()));
+      const std::string fid = ex->id();
+      connect(dirBox, &QComboBox::currentIndexChanged, this, [this, fid, dirBox](int) {
+        const auto x = static_cast<doc::ExtrudeExtent>(dirBox->currentData().toInt());
+        QMetaObject::invokeMethod(this, [this, fid, x] {
+          auto* e = dynamic_cast<doc::ExtrudeFeature*>(doc_.feature(fid));
+          if (!e || e->extent() == x) return;
+          beginChange(QString("Extrude direction: %1").arg(doc::toString(x)));
+          static_cast<doc::ExtrudeFeature*>(doc_.feature(fid))->setExtent(x);
+          recomputeAndRefresh();
+        }, Qt::QueuedConnection);
+      });
+      featureForm_->addRow("Direction", dirBox);
     }
+  }
+  if (auto* rv = dynamic_cast<doc::RevolveFeature*>(f)) {
+    QString op = doc::toString(rv->operation);
+    if (rv->operation != doc::ExtrudeOperation::NewBody) op += " with " + QString::fromStdString(rv->targetId);
+    featureForm_->addRow("Operation", new QLabel(op));
+    featureForm_->addRow("Sketch", new QLabel(QString::fromStdString(rv->inputId())));
+    auto* axisBox = new QComboBox;
+    axisBox->addItem("Sketch horizontal axis (U)", static_cast<int>(doc::RevolveAxis::SketchU));
+    axisBox->addItem("Sketch vertical axis (V)", static_cast<int>(doc::RevolveAxis::SketchV));
+    axisBox->setCurrentIndex(rv->axis == doc::RevolveAxis::SketchU ? 0 : 1);
+    const std::string fid = rv->id();
+    connect(axisBox, &QComboBox::currentIndexChanged, this, [this, fid, axisBox](int) {
+      const auto a = static_cast<doc::RevolveAxis>(axisBox->currentData().toInt());
+      QMetaObject::invokeMethod(this, [this, fid, a] {
+        auto* r = dynamic_cast<doc::RevolveFeature*>(doc_.feature(fid));
+        if (!r || r->axis == a) return;
+        beginChange("Revolve axis");
+        static_cast<doc::RevolveFeature*>(doc_.feature(fid))->axis = a;
+        recomputeAndRefresh();
+      }, Qt::QueuedConnection);
+    });
+    featureForm_->addRow("Axis", axisBox);
   }
   if (auto* sk = dynamic_cast<doc::SketchFeature*>(f)) {
     if (sk->onFace()) {

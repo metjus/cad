@@ -81,6 +81,7 @@ private:
       if (pos_ < s_.size() && std::isalpha(static_cast<unsigned char>(s_[pos_]))) {
         std::string unit = identifier();
         if (auto f = lengthUnitFactor(unit)) return v * *f;
+        if (unit == "deg") return v; // angles are kept in degrees
         pos_ = save; // not a unit; let the caller report the stray identifier
       } else {
         pos_ = save;

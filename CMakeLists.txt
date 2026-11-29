@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(HybridCAD VERSION 0.2.5 LANGUAGES CXX)
+project(HybridCAD VERSION 0.2.6 LANGUAGES CXX)
 
 # Full SemVer of the build. CI overrides it to produce consecutive releases
 # from one commit (e.g. the 0.1.1-alpha used by the update round-trip test).

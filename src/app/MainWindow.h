@@ -110,6 +110,8 @@ public:
   std::string activeSketch() const { return sketchId_; }
   SketchMode* sketchMode() { return sketch_; }
   // Returns the new feature id, or empty with `error` set.
+  std::string addRevolve(const std::string& sketchId, doc::RevolveAxis axis, const std::string& angle, doc::ExtrudeOperation op,
+                         const std::string& targetId = {}, std::string* error = nullptr);
   std::string addExtrude(const std::string& sketchId, const std::string& distance, doc::ExtrudeOperation op,
                          const std::string& targetId, std::string* error = nullptr);
   // Pulls a planar face of a body out (Join) or pushes it in (Cut).
@@ -166,6 +168,7 @@ private:
   void showFeatureMenu(const std::string& id, const QPoint& globalPos);
   void newSketchDialog();
   void extrudeDialog();
+  void revolveDialog();
   void edgeBlendDialog(doc::EdgeBlendFeature::Kind kind);
   // Shows a small modal editor for a just-inserted feature with live
   // preview. Cancel reverts the insertion.

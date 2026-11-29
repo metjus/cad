@@ -530,6 +530,32 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       r.check(w->inSketch() && w->activeSketch() == esk && w->sketchMode()->tool() == SketchMode::Tool::None,
               "double-click on a sketch in the model opens it for editing");
       w->finishSketch();
+
+      // ---- 0.2.6: revolve and symmetric extrude
+      w->newEmptyProject(false);
+      r.settle();
+      const std::string rsk = w->startSketch(kernel::SketchPlane::XZ);
+      w->commands().trigger("sketch.polygon");
+      for (auto [u, v] : std::vector<std::pair<double, double>>{{10, 0}, {25, 0}, {25, 8}, {15, 8}, {15, 30}, {10, 30}})
+        w->sketchMode()->clickAt(u, v);
+      w->sketchMode()->closePolygon();
+      w->finishSketch();
+      const std::string rv = w->addRevolve(rsk, doc::RevolveAxis::SketchV, "360", doc::ExtrudeOperation::NewBody, {}, &err);
+      r.check(err.empty(), "revolve an L profile about the sketch vertical axis: " + QString::fromStdString(err));
+      const std::string bsk = w->startSketch(kernel::SketchPlane::XZ);
+      w->commands().trigger("sketch.circle");
+      w->sketchMode()->clickAt(0, 20);
+      w->sketchMode()->clickAt(4, 20);
+      w->finishSketch();
+      const std::string sym = w->addExtrude(bsk, "30 mm", doc::ExtrudeOperation::Cut, rv, &err);
+      static_cast<doc::ExtrudeFeature*>(w->document().feature(sym))->setExtent(doc::ExtrudeExtent::Symmetric);
+      w->recomputeAndRefresh();
+      r.check(w->document().feature(sym)->status == doc::FeatureStatus::Ok,
+              "symmetric cut goes through both walls: " + QString::fromStdString(w->document().feature(sym)->error));
+      w->commands().trigger("view.iso");
+      w->viewport()->fitAll();
+      r.settle();
+      r.shot("20_revolve_symmetric_cut");
     }
     std::printf("SMOKE TEST %s (%d failure(s))\n", r.failures ? "FAILED" : "PASSED", r.failures);
     QApplication::exit(r.failures ? 1 : 0);

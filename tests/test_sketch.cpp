@@ -261,3 +261,42 @@ TEST(SketchRegions, SeparateAndNestedProfiles) {
   ASSERT_TRUE(n.ok()) << n.error;
   EXPECT_NEAR(area(n.shape.shape()), 1600 - M_PI * 225 + 100, 1e-6);
 }
+
+TEST(Sketch, ExtrudeFromAStartOffset) {
+  auto s = kernel::makeSketchFaces(SketchPlane::XY, 0, {rect("R1", 0, 0, 10, 20), circle("C1", 5, 10, 4)}, "S");
+  auto e = kernel::extrudeFaces(s.shape, gp::DZ(), 10, "E", -5); // symmetric 5 + 5
+  ASSERT_TRUE(e.ok()) << e.error;
+  EXPECT_EQ(e.shape.unnamedFaceCount(), 0u);
+  EXPECT_NEAR(volume(e.shape.shape()), (200 - M_PI * 4) * 10, 1e-4);
+  EXPECT_NEAR(centre(*e.shape.resolve("E.Start.R1")).Z(), -5, 1e-9);
+  EXPECT_NEAR(centre(*e.shape.resolve("E.End.R1")).Z(), 5, 1e-9);
+  EXPECT_TRUE(e.shape.resolve("Edge(E.End.R1|E.R1.1)"));
+}
+
+TEST(Revolve, FullTurnMakesARing) {
+  // Profile right of the sketch V axis (world Y on XY): a ring around Y.
+  auto s = kernel::makeSketchFaces(SketchPlane::XY, 0, {rect("R1", 10, 0, 10, 5)}, "S");
+  const gp_Ax3 fr = kernel::sketchFrame(SketchPlane::XY, 0);
+  auto r = kernel::revolveFaces(s.shape, gp_Ax1(fr.Location(), fr.YDirection()), 360, "Rev");
+  ASSERT_TRUE(r.ok()) << r.error;
+  EXPECT_NEAR(volume(r.shape.shape()), M_PI * (400 - 100) * 5, 1e-3);
+  EXPECT_FALSE(r.shape.resolve("Rev.Start.R1")); // no caps on a full turn
+  EXPECT_TRUE(r.shape.resolve("Rev.R1.1"));
+  EXPECT_TRUE(r.shape.resolve("Rev.R1.3"));
+}
+
+TEST(Revolve, PartialTurnHasCapsAndAxisIsChecked) {
+  auto s = kernel::makeSketchFaces(SketchPlane::XY, 0, {rect("R1", 10, 0, 10, 5)}, "S");
+  const gp_Ax3 fr = kernel::sketchFrame(SketchPlane::XY, 0);
+  auto r = kernel::revolveFaces(s.shape, gp_Ax1(fr.Location(), fr.YDirection()), 90, "Rev");
+  ASSERT_TRUE(r.ok()) << r.error;
+  EXPECT_NEAR(volume(r.shape.shape()), M_PI * (400 - 100) * 5 / 4, 1e-3);
+  EXPECT_TRUE(r.shape.resolve("Rev.Start.R1"));
+  EXPECT_TRUE(r.shape.resolve("Rev.End.R1"));
+  EXPECT_EQ(r.shape.unnamedFaceCount(), 0u);
+  // The U axis (world X) runs along the bottom edge of the profile: rejected.
+  auto bad = kernel::revolveFaces(s.shape, gp_Ax1(fr.Location(), fr.XDirection()), 360, "Rev");
+  EXPECT_FALSE(bad.ok());
+  EXPECT_NE(bad.error.find("axis"), std::string::npos);
+  EXPECT_FALSE(kernel::revolveFaces(s.shape, gp_Ax1(fr.Location(), fr.YDirection()), 0, "Rev").ok());
+}
