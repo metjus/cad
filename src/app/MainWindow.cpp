@@ -5,6 +5,7 @@
 #include "app/Logging.h"
 #include "app/PreferencesDialog.h"
 #include "app/SketchMode.h"
+#include "app/DragHandle.h"
 #include "app/TimelineWidget.h"
 #include "app/UpdateDialog.h"
 #include "app/Version.h"
@@ -20,6 +21,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QRegularExpression>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDockWidget>
@@ -318,6 +320,16 @@ void MainWindow::buildUi() {
 
   // ---- Sketch mode
   sketch_ = new SketchMode(view_);
+  handle_ = new DragHandle(view_);
+  connect(handle_, &DragHandle::dragged, this, [this](double v) {
+    doc::Feature* f = doc_.feature(handleFeature_);
+    if (!f || !f->param(handleKey_)) return;
+    const QString text = QString("%1 mm").arg(QString::number(v, 'f', 2).remove(QRegularExpression("\\.?0+$")));
+    f->param(handleKey_)->expression = text.toStdString();
+    if (handleSync_) handleSync_(text);
+    recomputeAndRefresh();
+  });
+  connect(handle_, &DragHandle::released, this, [this](double) { refreshHandle(); });
   connect(sketch_, &SketchMode::statusText, this, [this](const QString& t) { statusBar()->showMessage(t); });
   connect(sketch_, &SketchMode::cursorMoved, this, [this](double u, double v) {
     coordLabel_->setText(QString("Sketch  U %1  V %2").arg(fmtLength(u), fmtLength(v)));
@@ -421,11 +433,11 @@ void MainWindow::registerCommands() {
   c.add(std::move(delAfter));
 
   // ---- Create
-  CommandDef newSketch{"create.sketch", "New Sketch…", "Start a sketch on the XY, XZ or YZ plane", "Create", QKeySequence("S"), "sketch-new",
+  CommandDef newSketch{"create.sketch", "New Sketch…", "Start a sketch on the selected flat face, or on the XY, XZ or YZ plane", "Create", QKeySequence("S"), "sketch-new",
                        false, [this] { newSketchDialog(); }};
   newSketch.enabled = [this] { return !inSketch(); };
   c.add(std::move(newSketch));
-  CommandDef ext{"create.extrude", "Extrude…", "Push the profiles of a sketch into a solid, or join, cut or intersect a body", "Create",
+  CommandDef ext{"create.extrude", "Extrude…", "Push the profiles of a sketch into a solid, or pull / push a selected flat face of a body", "Create",
                  QKeySequence("E"), "feature-extrude", false, [this] { extrudeDialog(); }};
   ext.enabled = [this] { return !inSketch(); };
   c.add(std::move(ext));
@@ -485,7 +497,7 @@ void MainWindow::registerCommands() {
   for (const auto& vw : views) {
     const V3d_TypeOfOrientation o = vw.o;
     c.add({vw.id, vw.text, QString("Look at the model from the %1 and fit it to the window").arg(QString(vw.text).section(' ', 0, 0).toLower()),
-           "View", QKeySequence(vw.key), vw.icon, false, [this, o] { view_->setStandardView(o); }});
+           "View", QKeySequence(vw.key), vw.icon, false, [this, o] { view_->setStandardView(o, true); }});
   }
   CommandDef persp{"view.perspective", "Perspective Projection", "Switch between perspective and orthographic projection", "View",
                    QKeySequence("5"), "view-perspective", true, [this] { view_->setPerspective(!view_->perspective()); }};
@@ -620,7 +632,20 @@ void MainWindow::buildToolbars() {
   sketchBar_->setIconSize(QSize(24, 24));
   sketchBar_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
   addToolBar(Qt::TopToolBarArea, sketchBar_);
-  for (const char* id : {"sketch.rectangle", "sketch.circle", "sketch.polygon", "sketch.finish"}) sketchBar_->addAction(c.action(id));
+  for (const char* id : {"sketch.rectangle", "sketch.circle", "sketch.polygon"}) sketchBar_->addAction(c.action(id));
+  sketchBar_->addSeparator();
+  auto* snapLabel = new QLabel("  Snap ");
+  snapLabel->setToolTip("Clicked points snap to this grid step. Hold Ctrl to place a point freely.");
+  sketchBar_->addWidget(snapLabel);
+  snapBox_ = new QComboBox;
+  snapBox_->setObjectName("snapStep");
+  snapBox_->setToolTip(snapLabel->toolTip());
+  for (double v : {0.5, 1.0, 2.0, 5.0, 10.0}) snapBox_->addItem(QString("%1 mm").arg(v), v);
+  snapBox_->setCurrentIndex(1);
+  connect(snapBox_, &QComboBox::currentIndexChanged, this, [this] { setSnapStep(snapBox_->currentData().toDouble()); });
+  sketchBar_->addWidget(snapBox_);
+  sketchBar_->addSeparator();
+  sketchBar_->addAction(c.action("sketch.finish"));
   sketchBar_->hide();
 }
 
@@ -699,6 +724,11 @@ void MainWindow::setSelectionMode(SelectionMode m) {
 }
 
 int MainWindow::recomputeAndRefresh() {
+  view_->beginBatch();
+  struct EndBatch {
+    OcctViewWidget* v;
+    ~EndBatch() { v->endBatch(); }
+  } endBatch{view_};
   if (view_->isReady()) selection_ = scene_->currentSelection(doc_);
   auto rep = doc_.recompute();
   int restored = 0;
@@ -715,6 +745,7 @@ int MainWindow::recomputeAndRefresh() {
   refreshTimeline();
   onViewportSelection();
   if (sketch_ && sketch_->active()) sketch_->redisplay();
+  refreshHandle();
   updateTitle();
   commands_->refreshStates();
   return restored;
@@ -853,13 +884,32 @@ void MainWindow::refreshProperties() {
     featureForm_->addRow("Edges", l);
   }
   if (auto* ex = dynamic_cast<doc::ExtrudeFeature*>(f)) {
-    QString op = doc::toString(ex->operation);
-    if (ex->operation != doc::ExtrudeOperation::NewBody) op += " with " + QString::fromStdString(ex->targetId);
-    featureForm_->addRow("Operation", new QLabel(op));
-    featureForm_->addRow("Sketch", new QLabel(QString::fromStdString(ex->inputId())));
+    if (ex->isFaceMode()) {
+      const QString op = ex->operation == doc::ExtrudeOperation::Join  ? "Join (pull the face out)"
+                         : ex->operation == doc::ExtrudeOperation::Cut ? "Cut (push the face in)"
+                                                                        : doc::toString(ex->operation);
+      featureForm_->addRow("Operation", new QLabel(op));
+      featureForm_->addRow("Body", new QLabel(QString::fromStdString(ex->inputId())));
+      auto* l = new QLabel(QString::fromStdString(ex->faceRef));
+      l->setWordWrap(true);
+      l->setToolTip("Persistent face name");
+      featureForm_->addRow("Face", l);
+    } else {
+      QString op = doc::toString(ex->operation);
+      if (ex->operation != doc::ExtrudeOperation::NewBody) op += " with " + QString::fromStdString(ex->targetId);
+      featureForm_->addRow("Operation", new QLabel(op));
+      featureForm_->addRow("Sketch", new QLabel(QString::fromStdString(ex->inputId())));
+    }
   }
   if (auto* sk = dynamic_cast<doc::SketchFeature*>(f)) {
-    featureForm_->addRow("Plane", new QLabel(kernel::toString(sk->plane)));
+    if (sk->onFace()) {
+      auto* l = new QLabel(QString::fromStdString(sk->faceRef + " of " + sk->faceFeature));
+      l->setWordWrap(true);
+      l->setToolTip("The sketch follows this face when earlier steps change");
+      featureForm_->addRow("Face", l);
+    } else {
+      featureForm_->addRow("Plane", new QLabel(kernel::toString(sk->plane)));
+    }
     const std::string fid = f->id();
     for (const auto& en : sk->entities()) {
       auto* row = new QWidget;

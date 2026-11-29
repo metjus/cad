@@ -1,5 +1,8 @@
 #include "app/OcctViewWidget.h"
 
+#include <algorithm>
+#include <QDateTime>
+#include <QTimer>
 #include <AIS_AnimationCamera.hxx>
 #include <AIS_Shape.hxx>
 #include <AIS_Trihedron.hxx>
@@ -176,8 +179,87 @@ void OcctViewWidget::resizeEvent(QResizeEvent*) {
 }
 
 void OcctViewWidget::redraw() {
+  if (batch_ > 0) {
+    pendingRedraw_ = true;
+    return;
+  }
   syncSize();
   if (!view_.IsNull()) view_->Redraw();
+}
+
+void OcctViewWidget::endBatch() {
+  if (batch_ > 0) --batch_;
+  if (batch_ == 0 && pendingRedraw_) {
+    pendingRedraw_ = false;
+    redraw();
+  }
+}
+
+Handle(Graphic3d_Camera) OcctViewWidget::cameraCopy() const {
+  Handle(Graphic3d_Camera) c = new Graphic3d_Camera();
+  if (!view_.IsNull()) c->Copy(view_->Camera());
+  return c;
+}
+
+bool OcctViewWidget::isAnimating() const { return animTimer_ && animTimer_->isActive(); }
+
+void OcctViewWidget::finishAnimation() {
+  if (!isAnimating()) return;
+  animTimer_->stop();
+  view_->Camera()->Copy(animTo_);
+  view_->Invalidate();
+  redraw();
+  emit viewOrientationChanged();
+}
+
+void OcctViewWidget::animateTo(const Handle(Graphic3d_Camera)& target) {
+  if (view_.IsNull()) return;
+  finishAnimation();
+  if (animationMs_ <= 0 || !isVisible()) {
+    view_->Camera()->Copy(target);
+    view_->Invalidate();
+    redraw();
+    emit viewOrientationChanged();
+    return;
+  }
+  animFrom_ = cameraCopy();
+  animTo_ = new Graphic3d_Camera();
+  animTo_->Copy(target);
+  if (!animTimer_) {
+    animTimer_ = new QTimer(this);
+    animTimer_->setInterval(15);
+    connect(animTimer_, &QTimer::timeout, this, &OcctViewWidget::animationStep);
+  }
+  animStart_ = QDateTime::currentMSecsSinceEpoch();
+  animTimer_->start();
+}
+
+void OcctViewWidget::animationStep() {
+  const double t = std::clamp(double(QDateTime::currentMSecsSinceEpoch() - animStart_) / animationMs_, 0.0, 1.0);
+  if (t >= 1.0) {
+    finishAnimation();
+    return;
+  }
+  const double e = t * t * (3 - 2 * t); // ease in and out
+  Handle(Graphic3d_Camera) cam = view_->Camera();
+  Graphic3d_CameraLerp lerp(animFrom_, animTo_);
+  lerp.Interpolate(e, cam);
+  view_->Invalidate();
+  redraw();
+}
+
+void OcctViewWidget::moveCamera(bool animate, const std::function<void()>& change) {
+  finishAnimation();
+  Handle(Graphic3d_Camera) start = cameraCopy();
+  change();
+  if (!animate) {
+    redraw();
+    emit viewOrientationChanged();
+    return;
+  }
+  Handle(Graphic3d_Camera) target = cameraCopy();
+  view_->Camera()->Copy(start);
+  animateTo(target);
 }
 
 QPoint OcctViewWidget::toPixels(const QPointF& p) const {
@@ -218,7 +300,7 @@ bool OcctViewWidget::handleViewCubeClick() {
   if (cube_.IsNull() || !context_->HasDetected()) return false;
   Handle(AIS_ViewCubeOwner) owner = Handle(AIS_ViewCubeOwner)::DownCast(context_->DetectedOwner());
   if (owner.IsNull()) return false;
-  setStandardView(owner->MainOrientation());
+  setStandardView(owner->MainOrientation(), true);
   return true;
 }
 
@@ -271,24 +353,39 @@ bool OcctViewWidget::perspective() const {
 
 void OcctViewWidget::fitAll() {
   if (view_.IsNull()) return;
+  finishAnimation();
   syncSize();
   view_->FitAll(0.15, false);
   view_->ZFitAll();
   view_->Redraw();
 }
 
-void OcctViewWidget::setStandardView(V3d_TypeOfOrientation o) {
+void OcctViewWidget::lookAlong(const gp_Dir& n, const gp_Dir& up, bool animate) {
   if (view_.IsNull()) return;
-  view_->SetProj(o);
-  // SetProj keeps the previous screen rotation, so a top view reached from
-  // an orbited view could come out twisted. Pin the up direction: Y is up
-  // when looking along Z (top/bottom), Z is up for every other view.
-  double dx, dy, dz;
-  view_->Proj(dx, dy, dz);
-  if (std::abs(dz) > 0.999) view_->SetUp(0, dz > 0 ? 1 : -1, 0);
-  else view_->SetUp(0, 0, 1);
-  fitAll();
-  emit viewOrientationChanged();
+  moveCamera(animate, [&] {
+    view_->SetProj(n.X(), n.Y(), n.Z());
+    view_->SetUp(up.X(), up.Y(), up.Z());
+    syncSize();
+    view_->FitAll(0.15, false);
+    view_->ZFitAll();
+  });
+}
+
+void OcctViewWidget::setStandardView(V3d_TypeOfOrientation o, bool animate) {
+  if (view_.IsNull()) return;
+  moveCamera(animate, [&] {
+    view_->SetProj(o);
+    // SetProj keeps the previous screen rotation, so a top view reached from
+    // an orbited view could come out twisted. Pin the up direction: Y is up
+    // when looking along Z (top/bottom), Z is up for every other view.
+    double dx, dy, dz;
+    view_->Proj(dx, dy, dz);
+    if (std::abs(dz) > 0.999) view_->SetUp(0, dz > 0 ? 1 : -1, 0);
+    else view_->SetUp(0, 0, 1);
+    syncSize();
+    view_->FitAll(0.15, false);
+    view_->ZFitAll();
+  });
 }
 
 bool OcctViewWidget::pickAtPixel(int x, int y, bool extend) {
@@ -338,6 +435,7 @@ void OcctViewWidget::orbit(int dx, int dy) {
 
 void OcctViewWidget::orbitBy(int dx, int dy) {
   if (view_.IsNull()) return;
+  finishAnimation();
   beginOrbit();
   orbit(dx, dy);
 }
@@ -368,9 +466,25 @@ bool OcctViewWidget::planePoint(const QPoint& px, const gp_Pln& plane, gp_Pnt& o
   return true;
 }
 
-void OcctViewWidget::setGridPlane(const gp_Ax3& plane) {
+bool OcctViewWidget::pixelRay(const QPoint& px, gp_Pnt& origin, gp_Dir& dir) const {
+  if (view_.IsNull()) return false;
+  double x, y, z, dx, dy, dz;
+  view_->ConvertWithProj(px.x(), px.y(), x, y, z, dx, dy, dz);
+  const gp_Vec d(dx, dy, dz);
+  if (d.Magnitude() < 1e-12) return false;
+  origin.SetCoord(x, y, z);
+  dir = gp_Dir(d);
+  return true;
+}
+
+void OcctViewWidget::setGridPlane(const gp_Ax3& plane, double step) {
+  gridStep_ = step;
   if (viewer_.IsNull()) return;
   viewer_->SetPrivilegedPlane(plane);
+  viewer_->SetRectangularGridValues(0, 0, step, step, 0);
+  // About 200 lines each way, at least 200 mm, at most 1000 mm.
+  const double half = std::clamp(step * 100, 200.0, 1000.0);
+  viewer_->SetRectangularGridGraphicValues(half, half, 0);
   if (grid_) viewer_->ActivateGrid(Aspect_GT_Rectangular, Aspect_GDM_Lines);
   redraw();
 }
@@ -386,7 +500,13 @@ void OcctViewWidget::mousePressEvent(QMouseEvent* e) {
   const QPoint p = toPixels(e->position());
   pressPos_ = lastPos_ = p;
   moved_ = false;
+  finishAnimation();
   const Qt::KeyboardModifiers mods = e->modifiers();
+  if (e->button() == Qt::LeftButton && !(mods & Qt::AltModifier) && handle_ && handle_->handleHit(p)) {
+    drag_ = Drag::Handle;
+    handle_->handlePress(p);
+    return;
+  }
   const bool alt = mods & Qt::AltModifier;
   const bool shift = mods & Qt::ShiftModifier;
   const bool ctrl = mods & Qt::ControlModifier;
@@ -407,7 +527,17 @@ void OcctViewWidget::mouseMoveEvent(QMouseEvent* e) {
   case Drag::Orbit: orbit(p.x() - lastPos_.x(), p.y() - lastPos_.y()); break;
   case Drag::Pan: view_->Pan(p.x() - lastPos_.x(), lastPos_.y() - p.y()); break;
   case Drag::Zoom: view_->Zoom(lastPos_.x(), lastPos_.y(), p.x(), p.y()); break;
+  case Drag::Handle: handle_->handleDrag(p, e->modifiers()); break;
   case Drag::None:
+    if (handle_) {
+      const bool over = handle_->handleHit(p);
+      if (over != handleOver_) {
+        handleOver_ = over;
+        handle_->handleHover(over);
+        setCursor(over ? Qt::SizeAllCursor : Qt::ArrowCursor);
+      }
+      if (over) break;
+    }
     if (tool_) {
       tool_->toolHover(p, e->modifiers());
       break;
@@ -426,6 +556,11 @@ void OcctViewWidget::mouseMoveEvent(QMouseEvent* e) {
 void OcctViewWidget::mouseReleaseEvent(QMouseEvent* e) {
   if (view_.IsNull()) return;
   const bool wasDrag = drag_ != Drag::None;
+  if (drag_ == Drag::Handle && handle_) {
+    drag_ = Drag::None;
+    handle_->handleRelease();
+    return;
+  }
   drag_ = Drag::None;
   if (e->button() == Qt::LeftButton && !wasDrag && !moved_) {
     const QPoint p = toPixels(e->position());

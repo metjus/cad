@@ -9,6 +9,7 @@
 #include <TopoDS_Compound.hxx>
 #include <gp_Circ.hxx>
 
+#include <algorithm>
 #include <cmath>
 
 namespace hcad::app {
@@ -23,18 +24,25 @@ void SketchMode::begin(const gp_Ax3& frame) {
   frame_ = frame;
   active_ = true;
   points_.clear();
+  hasCursor_ = false;
   view_->setTool(this);
-  view_->setGridPlane(frame);
+  view_->setGridPlane(frame, snapStep_ >= 1 ? snapStep_ : 1.0);
   setTool(Tool::Rectangle);
+}
+
+void SketchMode::setSnapStep(double mm) {
+  snapStep_ = mm > 0 ? mm : 0;
+  if (active_) view_->setGridPlane(frame_, snapStep_ > 0 ? snapStep_ : 1.0);
 }
 
 void SketchMode::end() {
   clearPreview();
+  clearCross();
   active_ = false;
   tool_ = Tool::None;
   points_.clear();
   view_->setTool(nullptr);
-  view_->setGridPlane(gp_Ax3(gp::Origin(), gp::DZ(), gp::DX()));
+  view_->setGridPlane(gp_Ax3(gp::Origin(), gp::DZ(), gp::DX()), 10.0);
 }
 
 void SketchMode::setTool(Tool t) {
@@ -60,9 +68,9 @@ bool SketchMode::toSketch(const QPoint& px, Qt::KeyboardModifiers mods, gp_Pnt2d
   if (!view_->planePoint(px, gp_Pln(frame_), p)) return false;
   double u, v;
   ElSLib::Parameters(gp_Pln(frame_), p, u, v);
-  if (!(mods & Qt::ControlModifier) && snapStep > 0) {
-    u = std::round(u / snapStep) * snapStep;
-    v = std::round(v / snapStep) * snapStep;
+  if (!(mods & Qt::ControlModifier) && snapStep_ > 0) {
+    u = std::round(u / snapStep_) * snapStep_;
+    v = std::round(v / snapStep_) * snapStep_;
   }
   out.SetCoord(u, v);
   return true;
@@ -75,6 +83,7 @@ void SketchMode::toolHover(const QPoint& px, Qt::KeyboardModifiers mods) {
   hasCursor_ = true;
   emit cursorMoved(p.X(), p.Y());
   if (!points_.empty()) updatePreview();
+  else updateCross();
 }
 
 void SketchMode::toolClick(const QPoint& px, Qt::KeyboardModifiers mods) {
@@ -167,9 +176,52 @@ void SketchMode::clearPreview() {
 
 void SketchMode::redisplay() { updatePreview(); }
 
+void SketchMode::clearCross() {
+  if (!view_->isReady()) return;
+  if (!cross_.IsNull() && view_->context()->IsDisplayed(cross_)) view_->context()->Remove(cross_, false);
+  cross_.Nullify();
+}
+
+void SketchMode::updateCross() {
+  if (!view_->isReady()) return;
+  if (!active_ || !hasCursor_) {
+    clearCross();
+    view_->redraw();
+    return;
+  }
+  // Two short lines through the snapped point, about 20 px long on screen.
+  const double half = std::max(view_->view()->Convert(static_cast<int>(10 * view_->pixelRatio())), 1e-3);
+  const gp_Pln pln(frame_);
+  const double u = cursor_.X(), v = cursor_.Y();
+  TopoDS_Compound comp;
+  BRep_Builder bb;
+  bb.MakeCompound(comp);
+  try {
+    bb.Add(comp, BRepBuilderAPI_MakeEdge(ElSLib::Value(u - half, v, pln), ElSLib::Value(u + half, v, pln)).Edge());
+    bb.Add(comp, BRepBuilderAPI_MakeEdge(ElSLib::Value(u, v - half, pln), ElSLib::Value(u, v + half, pln)).Edge());
+  } catch (...) {
+    return;
+  }
+  clearCross();
+  Handle(AIS_Shape) cross = new AIS_Shape(comp);
+  cross->SetColor(amber());
+  cross->Attributes()->SetWireAspect(new Prs3d_LineAspect(amber(), Aspect_TOL_SOLID, 2.0));
+  cross->Attributes()->SetLineAspect(new Prs3d_LineAspect(amber(), Aspect_TOL_SOLID, 2.0));
+  view_->markHelper(cross);
+  view_->context()->Display(cross, AIS_WireFrame, -1, false);
+  view_->context()->Deactivate(cross);
+  view_->context()->SetZLayer(cross, Graphic3d_ZLayerId_Topmost);
+  cross_ = cross;
+  view_->redraw();
+}
+
 void SketchMode::updatePreview() {
   clearPreview();
-  if (!view_->isReady() || !active_ || points_.empty() || !hasCursor_) return;
+  if (!view_->isReady()) return;
+  if (!active_ || points_.empty() || !hasCursor_) {
+    updateCross();
+    return;
+  }
   const gp_Pln pln(frame_);
   auto P = [&](double u, double v) { return ElSLib::Value(u, v, pln); };
   TopoDS_Shape shape;
@@ -192,9 +244,12 @@ void SketchMode::updatePreview() {
       shape = mp.Shape();
     }
   } catch (...) {
+    shape.Nullify();
+  }
+  if (shape.IsNull()) {
+    updateCross();
     return;
   }
-  if (shape.IsNull()) return;
   preview_ = new AIS_Shape(shape);
   preview_->SetColor(amber());
   preview_->Attributes()->SetWireAspect(new Prs3d_LineAspect(amber(), Aspect_TOL_DASH, 2.0));
@@ -202,7 +257,8 @@ void SketchMode::updatePreview() {
   view_->markHelper(preview_);
   view_->context()->Display(preview_, AIS_WireFrame, -1, false);
   view_->context()->Deactivate(preview_);
-  view_->redraw();
+  view_->context()->SetZLayer(preview_, Graphic3d_ZLayerId_Topmost);
+  updateCross();
 }
 
 } // namespace hcad::app

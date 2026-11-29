@@ -165,3 +165,48 @@ TEST(DocumentIO, InsertedChamferFeedsLaterSteps) {
   EXPECT_EQ(tips[0]->id(), "Chamfer1");
   EXPECT_TRUE(tips[0]->result.body.resolve("Fillet1.Edge(Extrude1.R1.2|Extrude1.R1.3)"));
 }
+
+// Sketch on the top face of a plate, pocket cut into it, then the front
+// face pulled out. Survives a width change and a save/load.
+TEST(DocumentIO, SketchOnFaceAndPressPull) {
+  Document d;
+  d.parameters().add("W", "80 mm");
+  auto* s = d.addFeature(std::make_unique<SketchFeature>("Sketch1", kernel::SketchPlane::XY));
+  s->addRectangle("0 mm", "0 mm", "W", "50 mm");
+  d.addFeature(std::make_unique<ExtrudeFeature>("Extrude1", "Sketch1", "10 mm"));
+  auto* s2 = d.addFeature(std::make_unique<SketchFeature>("Sketch2", kernel::SketchPlane::XY));
+  s2->faceFeature = "Extrude1";
+  s2->faceRef = "Extrude1.End.R1";
+  ASSERT_EQ(d.recompute().failed, 0);
+  // An empty sketch on a face does not hide the body.
+  auto tips = d.tipFeatures();
+  EXPECT_EQ(tips.size(), 2u);
+  EXPECT_NEAR(s2->frame().Location().Z(), 10, 1e-9);
+  s2->addCircle("W / 2", "25 mm", "20 mm");
+  d.addFeature(std::make_unique<ExtrudeFeature>("Extrude2", "Sketch2", "-4 mm", ExtrudeOperation::Cut, "Extrude1"));
+  d.addFeature(ExtrudeFeature::onFace("Extrude3", "Extrude2", "Extrude1.R1.1", "5 mm"));
+  auto rep = d.recompute();
+  ASSERT_EQ(rep.failed, 0) << (rep.messages.empty() ? "" : rep.messages.front());
+  const double hole = M_PI * 100 * 4;
+  EXPECT_NEAR(volume(d.feature("Extrude3")), 80 * 50 * 10 - hole + 80 * 10 * 5, 1e-3);
+  tips = d.tipFeatures();
+  ASSERT_EQ(tips.size(), 1u);
+  EXPECT_EQ(tips[0]->id(), "Extrude3");
+
+  d.parameters().setExpression("W", "100 mm");
+  ASSERT_EQ(d.recompute().failed, 0);
+  EXPECT_NEAR(volume(d.feature("Extrude3")), 100 * 50 * 10 - hole + 100 * 10 * 5, 1e-3);
+
+  const std::string text = toJsonText(d, true);
+  Document e;
+  ASSERT_EQ(fromJsonText(e, text), "");
+  ASSERT_EQ(e.recompute().failed, 0);
+  EXPECT_NEAR(volume(e.feature("Extrude3")), volume(d.feature("Extrude3")), 1e-6);
+  EXPECT_EQ(static_cast<SketchFeature*>(e.feature("Sketch2"))->faceRef, "Extrude1.End.R1");
+  EXPECT_EQ(static_cast<ExtrudeFeature*>(e.feature("Extrude3"))->faceRef, "Extrude1.R1.1");
+
+  // Pushing the face in instead.
+  static_cast<ExtrudeFeature*>(d.feature("Extrude3"))->operation = ExtrudeOperation::Cut;
+  ASSERT_EQ(d.recompute().failed, 0);
+  EXPECT_NEAR(volume(d.feature("Extrude3")), 100 * 50 * 10 - hole - 100 * 10 * 5, 1e-3);
+}

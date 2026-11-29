@@ -17,6 +17,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QToolBar>
+#include <QWidgetAction>
 #include <gtest/gtest.h>
 
 #ifdef _WIN32
@@ -196,7 +197,7 @@ TEST(MainWindow, MenusAndToolbarsAreGeneratedFromCommands) {
   }
   for (QToolBar* tb : w.findChildren<QToolBar*>())
     for (QAction* a : tb->actions())
-      if (!a->isSeparator()) {
+      if (!a->isSeparator() && !qobject_cast<QWidgetAction*>(a)) { // widgets (snap step box) are controls, not commands
         EXPECT_NE(reg.def(a->objectName()), nullptr) << a->text().toStdString();
         EXPECT_FALSE(a->icon().isNull()) << "toolbar action without icon: " << a->objectName().toStdString();
       }
@@ -295,6 +296,47 @@ TEST(MainWindow, SketchExtrudeChamferFromTheUi) {
   for (const auto& it : tl->items()) EXPECT_FALSE(it.icon.isNull());
   EXPECT_TRUE(tl->toolTipFor(1).contains("Extrude1"));
   EXPECT_TRUE(tl->toolTipFor(1).contains("10.00 mm"));
+}
+
+TEST(MainWindow, SketchOnFaceAndFaceExtrude) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  drawBlock(w);
+  std::string err;
+  // A curved or unknown face is refused with a reason, nothing is added.
+  EXPECT_EQ(w.startSketchOnFace("Extrude1", "Extrude1.Nope", &err), "");
+  EXPECT_FALSE(err.empty());
+  EXPECT_FALSE(w.inSketch());
+  EXPECT_EQ(w.document().features().size(), 2u);
+
+  const std::string sk = w.startSketchOnFace("Extrude1", "Extrude1.End.R1", &err);
+  ASSERT_FALSE(sk.empty()) << err;
+  ASSERT_TRUE(w.inSketch());
+  // The sketch plane is the top face; the body stays visible while sketching.
+  EXPECT_NEAR(w.sketchMode()->frame().Location().Z(), 10, 1e-9);
+  EXPECT_EQ(w.document().tipFeatures().size(), 2u);
+  w.setSnapStep(5);
+  EXPECT_EQ(w.sketchMode()->snapStep(), 5.0);
+  EXPECT_EQ(w.viewport()->gridStep(), 5.0);
+  w.commands().trigger("sketch.circle");
+  w.sketchMode()->clickAt(20, 10);
+  w.sketchMode()->clickAt(25, 10);
+  w.finishSketch();
+  EXPECT_EQ(w.viewport()->gridStep(), 10.0); // back to the normal grid
+  const std::string cut = w.addExtrude(sk, "-4 mm", hcad::doc::ExtrudeOperation::Cut, "Extrude1", &err);
+  EXPECT_EQ(err, "");
+  EXPECT_EQ(w.document().feature(cut)->status, hcad::doc::FeatureStatus::Ok);
+
+  // Pull the front face (y = 0) out by 5 mm.
+  const std::string pull = w.addFaceExtrude(cut, "Extrude1.R1.1", "5 mm", hcad::doc::ExtrudeOperation::Join, &err);
+  EXPECT_EQ(err, "");
+  ASSERT_EQ(w.document().feature(pull)->status, hcad::doc::FeatureStatus::Ok);
+  auto tips = w.document().tipFeatures();
+  ASSERT_EQ(tips.size(), 1u);
+  EXPECT_EQ(tips[0]->id(), pull);
+  EXPECT_EQ(w.timeline()->items().size(), 5u);
+  w.undo();
+  EXPECT_EQ(w.document().features().size(), 4u);
 }
 
 TEST(MainWindow, UndoRedoAndUnsavedChanges) {

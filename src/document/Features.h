@@ -2,6 +2,8 @@
 #include "document/Feature.h"
 #include "kernel/Sketch.h"
 
+#include <memory>
+
 namespace hcad::doc {
 
 class BoxFeature : public Feature {
@@ -69,14 +71,29 @@ public:
   // Used by file loading: recreates an entity with default expressions.
   void addEntityRaw(SketchEntity e);
 
-  gp_Ax3 frame() const { return kernel::sketchFrame(plane, value("Offset")); }
+  // Plane frame. For a sketch on a face it is the frame found by the last
+  // recompute.
+  gp_Ax3 frame() const;
   std::vector<kernel::Profile2D> profiles() const; // from evaluated values
 
+  bool onFace() const { return !faceFeature.empty(); }
+  std::vector<std::string> dependencies() const override;
+  std::vector<std::string> consumes() const override { return {}; }
+  std::string passThroughId() const override { return {}; }
+  void replaceBodyDependency(const std::string& from, const std::string& to) override {
+    if (faceFeature == from) faceFeature = to;
+  }
+
   kernel::SketchPlane plane;
+  // Sketch on a planar face of a body: the body's feature and the face's
+  // persistent name. `plane` is ignored then.
+  std::string faceFeature;
+  std::string faceRef;
 
 private:
   std::string freeName(char prefix) const;
   std::vector<SketchEntity> entities_;
+  gp_Ax3 faceFrame_;
 };
 
 enum class ExtrudeOperation { NewBody, Join, Cut, Intersect };
@@ -85,20 +102,30 @@ bool extrudeOperationFromString(const std::string& s, ExtrudeOperation& out);
 
 // Pushes every face of a sketch along the sketch normal. Join / Cut /
 // Intersect combine the result with an earlier body (`targetId`).
+//
+// Face mode (`faceRef` set): the input is a body and the planar face
+// `faceRef` of it is pulled out (Join) or pushed in (Cut) by Distance.
 class ExtrudeFeature : public Feature {
 public:
   ExtrudeFeature(std::string id, std::string sketchId, std::string distance,
                  ExtrudeOperation op = ExtrudeOperation::NewBody, std::string targetId = {});
+  // Face mode.
+  static std::unique_ptr<ExtrudeFeature> onFace(std::string id, std::string bodyId, std::string faceRef,
+                                                std::string distance, ExtrudeOperation op = ExtrudeOperation::Join);
   std::string summary() const override;
   std::string execute(const FeatureContext& ctx) override;
   std::vector<std::string> dependencies() const override;
+  std::vector<std::string> consumes() const override;
   std::string passThroughId() const override;
   void replaceBodyDependency(const std::string& from, const std::string& to) override {
-    if (targetId == from) targetId = to; // the input is a sketch, never a body
+    if (isFaceMode()) Feature::replaceBodyDependency(from, to); // the input is the body
+    else if (targetId == from) targetId = to;                    // the input is a sketch, never a body
   }
+  bool isFaceMode() const { return !faceRef.empty(); }
 
   ExtrudeOperation operation;
-  std::string targetId;
+  std::string targetId; // sketch mode only
+  std::string faceRef;  // face mode only
 };
 
 } // namespace hcad::doc

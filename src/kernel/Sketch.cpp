@@ -23,6 +23,16 @@
 #include <TopoDS_Wire.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Pln.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepGProp.hxx>
+#include <BRepGProp_Face.hxx>
+#include <BRep_Tool.hxx>
+#include <GProp_GProps.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <map>
 
 #include <algorithm>
 #include <cmath>
@@ -226,6 +236,10 @@ std::string profilePart(const std::string& faceName) {
 } // namespace
 
 OpResult makeSketchFaces(SketchPlane plane, double offset, const std::vector<Profile2D>& profiles, const std::string& tag) {
+  return makeSketchFaces(sketchFrame(plane, offset), profiles, tag);
+}
+
+OpResult makeSketchFaces(const gp_Ax3& frame, const std::vector<Profile2D>& profiles, const std::string& tag) {
   OpResult r;
   if (profiles.empty()) { r.error = "The sketch has no closed profiles"; return r; }
   for (const auto& p : profiles) {
@@ -257,7 +271,6 @@ OpResult makeSketchFaces(SketchPlane plane, double offset, const std::vector<Pro
   }
 
   try {
-    const gp_Ax3 frame = sketchFrame(plane, offset);
     const gp_Pln pln(frame);
     NamedShape names;
     std::vector<BuiltWire> wires;
@@ -353,6 +366,155 @@ OpResult combine(const NamedShape& target, const NamedShape& tool, BooleanOp op)
     r.error = std::string("Kernel exception: ") + e.GetMessageString();
   }
   return r;
+}
+
+namespace {
+
+// The face as it sits in `body` (orientation included), or a null face.
+TopoDS_Face faceInBody(const TopoDS_Shape& body, const TopoDS_Shape& face) {
+  for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next())
+    if (ex.Current().IsSame(face)) return TopoDS::Face(ex.Current());
+  return {};
+}
+
+} // namespace
+
+std::string planarFaceFrame(const TopoDS_Shape& body, const TopoDS_Face& faceIn, gp_Ax3& out) {
+  try {
+    TopoDS_Face face = body.IsNull() ? faceIn : faceInBody(body, faceIn);
+    if (face.IsNull()) return "The face is not part of the body";
+    BRepAdaptor_Surface surf(face, false);
+    if (surf.GetType() != GeomAbs_Plane) return "Only flat faces can be sketched on or extruded";
+    const gp_Pln pln = surf.Plane();
+    gp_Dir n = pln.Axis().Direction();
+    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+    // Origin: world origin projected onto the plane.
+    const gp_Pnt o = pln.Location();
+    const gp_Vec on(gp_Pnt(0, 0, 0), o);
+    const double h = on.Dot(gp_Vec(n));
+    const gp_Pnt origin(n.X() * h, n.Y() * h, n.Z() * h);
+    gp_Dir x;
+    if (std::abs(n.Z()) > 0.999) {
+      x = gp_Dir(1, 0, 0);
+    } else {
+      // v = world Z projected onto the plane, u = v x n.
+      gp_Vec up(0, 0, 1);
+      up -= gp_Vec(n) * up.Dot(gp_Vec(n));
+      x = gp_Dir(gp_Vec(up).Crossed(gp_Vec(n)));
+    }
+    if (std::abs(gp_Vec(x).Dot(gp_Vec(n))) > 1e-9) {
+      // Tilted top/bottom face: make x lie in the plane.
+      gp_Vec xv(x);
+      xv -= gp_Vec(n) * xv.Dot(gp_Vec(n));
+      x = gp_Dir(xv);
+    }
+    out = gp_Ax3(origin, n, x);
+    return {};
+  } catch (const Standard_Failure& e) {
+    return std::string("Kernel exception: ") + e.GetMessageString();
+  }
+}
+
+OpResult extrudeBodyFace(const NamedShape& body, const std::string& faceRef, double distance, const std::string& tag) {
+  OpResult r;
+  if (body.isNull()) { r.error = "No body to extrude from"; return r; }
+  if (std::abs(distance) <= Precision::Confusion()) { r.error = "Extrude distance must not be zero"; return r; }
+  auto sub = body.resolve(faceRef);
+  if (!sub || sub->ShapeType() != TopAbs_FACE) { r.error = "Face '" + faceRef + "' no longer exists"; return r; }
+  try {
+    const TopoDS_Face face = faceInBody(body.shape(), *sub);
+    gp_Ax3 frame;
+    if (auto err = planarFaceFrame(body.shape(), face, frame); !err.empty()) { r.error = err; return r; }
+
+    // Neighbouring body face of every edge of the face.
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(body.shape(), TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+
+    // Work on a copy so the tool shares no topology with the body.
+    BRepBuilderAPI_Copy copy(face);
+    const TopoDS_Face tf = TopoDS::Face(copy.Shape());
+    NamedShape src(tf);
+    src.nameFace(tag + ".Start", tf);
+    std::map<std::string, int> used;
+    TopTools_IndexedMapOfShape faceEdges;
+    TopExp::MapShapes(face, TopAbs_EDGE, faceEdges);
+    for (int i = 1; i <= faceEdges.Extent(); ++i) {
+      const TopoDS_Shape& e = faceEdges(i);
+      std::string nb = "Side";
+      if (edgeFaces.Contains(e))
+        for (TopTools_ListOfShape::Iterator it(edgeFaces.FindFromKey(e)); it.More(); it.Next())
+          if (!it.Value().IsSame(face))
+            if (auto n = body.nameOf(it.Value())) { nb = *n; break; }
+      const int k = ++used[nb];
+      const TopTools_ListOfShape& mod = copy.Modified(e);
+      if (mod.IsEmpty()) continue;
+      src.nameEdge(k == 1 ? nb : nb + "#" + std::to_string(k), mod.First());
+    }
+
+    BRepPrimAPI_MakePrism mk(tf, gp_Vec(frame.Direction()) * distance);
+    mk.Build();
+    if (!mk.IsDone()) { r.error = "OCCT failed to extrude the face"; return r; }
+    const TopoDS_Shape root = unwrapSingleSolid(mk.Shape());
+    NamedShape out(root);
+    const TopoDS_Shape first = mk.FirstShape(tf), last = mk.LastShape(tf);
+    if (!first.IsNull() && first.ShapeType() == TopAbs_FACE) out.nameFace(tag + ".Start", TopoDS::Face(first));
+    if (!last.IsNull() && last.ShapeType() == TopAbs_FACE) out.nameFace(tag + ".End", TopoDS::Face(last));
+    for (const auto& [name, edge] : src.namedEdges()) {
+      const TopTools_ListOfShape& gen = mk.Generated(edge);
+      int k = 0;
+      for (TopTools_ListOfShape::Iterator it(gen); it.More(); it.Next(), ++k) {
+        if (it.Value().ShapeType() != TopAbs_FACE) continue;
+        std::string nm = tag + "." + name;
+        if (gen.Extent() > 1) nm += "~" + std::to_string(k + 1);
+        out.nameFace(nm, TopoDS::Face(it.Value()));
+      }
+    }
+    if (!isValidSolid(root)) { r.error = "Extrude produced an invalid solid"; return r; }
+    r.shape = out;
+  } catch (const Standard_Failure& e) {
+    r.error = std::string("Kernel exception: ") + e.GetMessageString();
+  }
+  return r;
+}
+
+gp_Pnt facesCentre(const TopoDS_Shape& s) {
+  GProp_GProps g;
+  BRepGProp::SurfaceProperties(s, g);
+  return g.CentreOfMass();
+}
+
+std::string edgeHandle(const NamedShape& body, const std::string& edgeRef, gp_Pnt& base, gp_Dir& dir) {
+  auto sub = body.resolve(edgeRef);
+  if (!sub || sub->ShapeType() != TopAbs_EDGE) return "Edge '" + edgeRef + "' no longer exists";
+  try {
+    const TopoDS_Edge edge = TopoDS::Edge(*sub);
+    BRepAdaptor_Curve c(edge);
+    base = c.Value((c.FirstParameter() + c.LastParameter()) / 2);
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(body.shape(), TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    if (!edgeFaces.Contains(edge)) return "The edge has no faces";
+    gp_Vec sum(0, 0, 0);
+    int n = 0;
+    for (TopTools_ListOfShape::Iterator it(edgeFaces.FindFromKey(edge)); it.More(); it.Next()) {
+      const TopoDS_Face f = TopoDS::Face(it.Value());
+      GeomAPI_ProjectPointOnSurf proj(base, BRep_Tool::Surface(f));
+      if (!proj.IsDone() || proj.NbPoints() == 0) continue;
+      double u, v;
+      proj.LowerDistanceParameters(u, v);
+      BRepGProp_Face gf(f);
+      gp_Pnt p;
+      gp_Vec nrm;
+      gf.Normal(u, v, p, nrm); // respects the face orientation: points out of the material
+      if (nrm.Magnitude() < 1e-12) continue;
+      sum += nrm.Normalized();
+      ++n;
+    }
+    if (n == 0 || sum.Magnitude() < 1e-9) return "Could not find the direction of the edge";
+    dir = gp_Dir(sum);
+    return {};
+  } catch (const Standard_Failure& e) {
+    return std::string("Kernel exception: ") + e.GetMessageString();
+  }
 }
 
 } // namespace hcad::kernel

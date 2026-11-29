@@ -9,6 +9,8 @@
 #include <AIS_ViewCube.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <V3d_View.hxx>
+#include <Graphic3d_Camera.hxx>
+#include <functional>
 #include <V3d_Viewer.hxx>
 
 #include <QPoint>
@@ -18,6 +20,18 @@
 namespace hcad::app {
 
 enum class SelectionMode { Object, Vertex, Edge, Face };
+
+// A draggable 3D handle (e.g. the arrow of a fillet or extrude). While one
+// is set, a left press on it starts a drag instead of a pick.
+class ViewHandle {
+public:
+  virtual ~ViewHandle() = default;
+  virtual bool handleHit(const QPoint& px) const = 0;
+  virtual void handlePress(const QPoint& px) = 0;
+  virtual void handleHover(bool over) = 0;
+  virtual void handleDrag(const QPoint& px, Qt::KeyboardModifiers mods) = 0;
+  virtual void handleRelease() = 0;
+};
 
 // Interactive tool that takes over left clicks in the viewport (sketching).
 // Navigation (middle/right mouse, wheel) keeps working while it is active.
@@ -67,8 +81,22 @@ public:
   void fitAll();
   // Orbit as if the mouse was dragged by (dx, dy) physical pixels.
   void orbitBy(int dx, int dy);
-  void setStandardView(V3d_TypeOfOrientation o);
+  void setStandardView(V3d_TypeOfOrientation o, bool animate = false);
   void redraw();
+  // Redraws are held back between begin/endBatch (no half-built frames).
+  void beginBatch() { ++batch_; }
+  void endBatch();
+
+  // Smooth camera move to `target` (about a third of a second).
+  void animateTo(const Handle(Graphic3d_Camera)& target);
+  bool isAnimating() const;
+  // Jumps to the end of a running camera animation.
+  void finishAnimation();
+  Handle(Graphic3d_Camera) cameraCopy() const;
+  static void setAnimationMs(int ms) { animationMs_ = ms; }
+
+  void setHandle(ViewHandle* h) { handle_ = h; handleOver_ = false; }
+  ViewHandle* handle() const { return handle_; }
 
   // Picks at a position in physical pixels (as V3d_View::Convert returns).
   bool pickAtPixel(int x, int y, bool extend);
@@ -81,8 +109,14 @@ public:
   // Point under a pixel position on a plane; false if the view ray is
   // parallel to it.
   bool planePoint(const QPoint& px, const gp_Pln& plane, gp_Pnt& out) const;
+  // View ray through a pixel (physical pixels).
+  bool pixelRay(const QPoint& px, gp_Pnt& origin, gp_Dir& dir) const;
   // Moves the construction grid onto a sketch plane (default: XY).
-  void setGridPlane(const gp_Ax3& plane);
+  // Looks against `normal` (the eye sits on the normal side) with `up` up.
+  void lookAlong(const gp_Dir& normal, const gp_Dir& up, bool animate = false);
+  // `step` is the spacing of the grid lines in mm.
+  void setGridPlane(const gp_Ax3& plane, double step = 10.0);
+  double gridStep() const { return gridStep_; }
   // Physical pixels per logical pixel.
   double pixelRatio() const { return devicePixelRatioF(); }
 
@@ -119,9 +153,21 @@ private:
   SelectionMode mode_ = SelectionMode::Object;
   Handle(AIS_ViewCube) cube_;
   bool grid_ = true, axes_ = true, cubeOn_ = true;
+  double gridStep_ = 10.0;
   std::set<const AIS_InteractiveObject*> helpers_;
 
-  enum class Drag { None, Orbit, Pan, Zoom } drag_ = Drag::None;
+  enum class Drag { None, Orbit, Pan, Zoom, Handle } drag_ = Drag::None;
+  int batch_ = 0;
+  bool pendingRedraw_ = false;
+  class QTimer* animTimer_ = nullptr;
+  Handle(Graphic3d_Camera) animFrom_, animTo_;
+  qint64 animStart_ = 0;
+  static inline int animationMs_ = 350;
+  void animationStep();
+  // Applies a camera change made by `change` either at once or animated.
+  void moveCamera(bool animate, const std::function<void()>& change);
+  ViewHandle* handle_ = nullptr;
+  bool handleOver_ = false;
   QPoint pressPos_, lastPos_;
   bool moved_ = false;
   ViewTool* tool_ = nullptr;

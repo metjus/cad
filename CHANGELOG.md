@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.3-alpha — unreleased
+
+Smoother interaction, after the owner's test of 0.2.2.
+
+- The camera moves smoothly (about a third of a second) into a sketch, back
+  to the previous view when the sketch is finished, and for the standard
+  views (7, 8, 9, 0, view cube). Any mouse action ends the move at once.
+- No more blinking while a value is previewed: the viewport is redrawn once
+  per change, never half-built.
+- Drag arrow for Extrude (sketch or face), Fillet and Chamfer: drag it in
+  the view and the model updates live; the value is shown at the arrow tip
+  and written into the dialog. Ctrl while dragging gives 0.01 mm steps.
+  Typing a value still works.
+- The feature dialog no longer blocks the viewport: you can orbit, pan and
+  zoom while it is open. Other commands wait until it is closed.
+
+## 0.2.2-alpha — unreleased
+
+Fixes after the owner's test of 0.2.1.
+
+- Sketch on a face: select a flat face (3, click) and press S. The sketch
+  follows the face when earlier steps change (the face is stored by its
+  persistent name). Edges and vertices are not used as sketch planes.
+- The sketch being edited and the shape being drawn are always drawn on top
+  of the model, so a sketch inside or on a body is never hidden.
+- An amber cross marks the snapped point under the mouse.
+- Snap step in the sketch toolbar: 0.5, 1, 2, 5 or 10 mm. The grid lines
+  follow the snap step while sketching.
+- Extrude a face: select a flat face of a body and press E. Join pulls the
+  face out, Cut pushes it in, New Body makes a separate solid.
+- Project format version 2 (sketches on faces, face extrudes). Older
+  HybridCAD versions refuse these files with a clear message instead of
+  opening them wrongly.
+
 ## 0.2.0-alpha — unreleased
 
 Phase 2: projects, history and the first modelling tools.

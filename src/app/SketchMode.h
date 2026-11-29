@@ -12,8 +12,10 @@ namespace hcad::app {
 
 // Drawing tools for sketch mode: rectangle (two corners), circle (centre and
 // a point on the rim) and polygon (corners, closed on the first corner or
-// with Enter). Points snap to a 1 mm grid on the sketch plane; hold Ctrl for
-// free placement. Finished shapes are reported as signals in sketch (u, v)
+// with Enter). Points snap to the grid (snap step, default 1 mm); hold Ctrl
+// for free placement. A cross marks the snapped point under the mouse.
+// Preview and cross are drawn on top of the model so a sketch on a face is
+// never hidden. Finished shapes are reported as signals in sketch (u, v)
 // coordinates; the owner turns them into document entities.
 class SketchMode : public QObject, public ViewTool {
   Q_OBJECT
@@ -36,7 +38,11 @@ public:
   // Shows the in-progress preview again (after the scene was rebuilt).
   void redisplay();
 
-  double snapStep = 1.0; // mm
+  // Grid snap step in mm (0 = off). The construction grid follows it.
+  void setSnapStep(double mm);
+  double snapStep() const { return snapStep_; }
+  // Last snapped cursor position in sketch coordinates.
+  bool cursor(gp_Pnt2d& out) const { out = cursor_; return hasCursor_; }
 
   // Same as clicking at the given sketch coordinates (for tests).
   void clickAt(double u, double v);
@@ -58,6 +64,8 @@ private:
   void addPoint(const gp_Pnt2d& p, bool nearFirst);
   void updatePreview();
   void clearPreview();
+  void updateCross();
+  void clearCross();
   QString hint() const;
 
   OcctViewWidget* view_;
@@ -68,6 +76,8 @@ private:
   gp_Pnt2d cursor_;
   bool hasCursor_ = false;
   Handle(AIS_Shape) preview_;
+  Handle(AIS_InteractiveObject) cross_;
+  double snapStep_ = 1.0;
 };
 
 } // namespace hcad::app

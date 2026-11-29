@@ -146,7 +146,7 @@ std::vector<const Feature*> Document::tipFeatures() const {
   for (const auto& f : features_) {
     // A broken step does not hide its input: the last valid body stays visible.
     if (f->status == FeatureStatus::RolledBack || f->status == FeatureStatus::Error) continue;
-    for (const auto& d : f->dependencies()) consumed.insert(d);
+    for (const auto& d : f->consumes()) consumed.insert(d);
   }
   std::vector<const Feature*> tips;
   for (const auto& f : features_)

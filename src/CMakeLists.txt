@@ -58,6 +58,7 @@ if(HCAD_BUILD_APP)
     app/MainWindowProject.cpp
     app/CrashHandler.cpp app/CrashHandler.h
     app/SketchMode.cpp app/SketchMode.h
+    app/DragHandle.cpp app/DragHandle.h
     app/TimelineWidget.cpp app/TimelineWidget.h
     app/OcctViewWidget.cpp app/OcctViewWidget.h
     app/Preferences.cpp app/Preferences.h

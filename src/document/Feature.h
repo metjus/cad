@@ -61,6 +61,10 @@ public:
   // Every feature whose result this one reads. Must all come earlier in the
   // history. Default: the input feature.
   virtual std::vector<std::string> dependencies() const;
+  // Dependencies whose result this feature replaces in the model (they are
+  // hidden once this step exists). A sketch on a face reads the body but
+  // does not replace it. Default: all dependencies.
+  virtual std::vector<std::string> consumes() const { return dependencies(); }
   // Feature whose result a *suppressed* instance of this feature passes on
   // unchanged (empty = nothing).
   virtual std::string passThroughId() const { return inputId_; }
