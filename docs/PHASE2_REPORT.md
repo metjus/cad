@@ -146,8 +146,8 @@ listed in section 5.
 - Sketches have no constraints yet and only closed shapes (rectangle,
   circle, polygon). No arcs, no open lines, no trimming. Dimensions are edited
   in the properties panel, not on the canvas.
-- Sketches can only be placed on the three standard planes (with an offset),
-  not yet on a face of the model.
+- Sketches go on the three standard planes (with an offset) or on a flat
+  face of a body (0.2.2). Not on an edge, a vertex or a curved face.
 - Extrude goes one way by a distance. No symmetric / two-sided extrude, no
   "up to face", no taper.
 - Fillet is constant radius, chamfer is equal distance. All edges of one

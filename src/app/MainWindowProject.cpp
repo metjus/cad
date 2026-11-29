@@ -7,6 +7,7 @@
 #include "app/TimelineWidget.h"
 #include "app/Version.h"
 
+#include <TopoDS.hxx>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -457,8 +458,64 @@ std::string MainWindow::insertFeature(std::unique_ptr<doc::Feature> f, const QSt
   return id;
 }
 
+bool MainWindow::selectedPlanarFace(std::string& bodyId, std::string& faceRef, std::string* why) const {
+  for (const auto& r : selection_) {
+    if (r.reference.empty()) continue;
+    const doc::Feature* f = doc_.feature(r.featureId);
+    if (!f || f->result.body.isNull() || dynamic_cast<const doc::SketchFeature*>(f)) continue;
+    auto sub = f->result.body.resolve(r.reference);
+    if (!sub || sub->ShapeType() != TopAbs_FACE) continue;
+    gp_Ax3 frame;
+    const std::string err = kernel::planarFaceFrame(f->result.body.shape(), TopoDS::Face(*sub), frame);
+    if (!err.empty()) {
+      if (why) *why = err;
+      continue;
+    }
+    bodyId = r.featureId;
+    faceRef = r.reference;
+    return true;
+  }
+  return false;
+}
+
+std::string MainWindow::startSketchOnFace(const std::string& bodyId, const std::string& faceRef, std::string* error) {
+  if (inSketch()) finishSketch();
+  const std::string id = doc_.nextId("Sketch");
+  auto sk = std::make_unique<doc::SketchFeature>(id, kernel::SketchPlane::XY);
+  sk->faceFeature = bodyId;
+  sk->faceRef = faceRef;
+  insertFeature(std::move(sk), "New sketch on face");
+  recomputeAndRefresh();
+  const doc::Feature* f = doc_.feature(id);
+  if (f && f->status == doc::FeatureStatus::Error) {
+    if (error) *error = f->error;
+    undo_.revertLast(doc_);
+    recomputeAndRefresh();
+    return {};
+  }
+  editSketch(id);
+  return id;
+}
+
 void MainWindow::newSketchDialog() {
   if (inSketch()) return;
+  {
+    std::string body, face, why;
+    if (selectedPlanarFace(body, face, &why)) {
+      std::string err;
+      if (startSketchOnFace(body, face, &err).empty()) {
+        statusBar()->showMessage(QString::fromStdString(err), 8000);
+        if (!promptsDisabled()) QMessageBox::information(this, "New Sketch", QString::fromStdString(err));
+      }
+      return;
+    }
+    if (!why.empty()) {
+      const QString msg = QString::fromStdString(why) + ". Select a flat face (3, then click), or clear the selection to pick a standard plane.";
+      statusBar()->showMessage(msg, 8000);
+      if (!promptsDisabled()) QMessageBox::information(this, "New Sketch", msg);
+      return;
+    }
+  }
   if (promptsDisabled()) {
     startSketch(kernel::SketchPlane::XY);
     return;
@@ -503,10 +560,13 @@ void MainWindow::editSketch(const std::string& id) {
   const int idx = doc_.indexOf(id);
   doc_.setRollbackIndex(idx == static_cast<int>(doc_.features().size()) - 1 ? -1 : idx);
   sketchId_ = id;
+  scene_->setActiveSketch(id);
   recomputeAndRefresh();
   s = dynamic_cast<doc::SketchFeature*>(doc_.feature(id));
-  sketch_->begin(s->frame());
-  view_->setStandardView(viewFor(s->plane));
+  const gp_Ax3 frame = s->frame();
+  sketch_->begin(frame);
+  if (s->onFace()) view_->lookAlong(frame.Direction(), frame.YDirection());
+  else view_->setStandardView(viewFor(s->plane));
   sketchBar_->show();
   setSelectionMode(SelectionMode::Object);
   showFeature(id);
@@ -520,6 +580,7 @@ void MainWindow::finishSketch() {
   sketchBar_->hide();
   const std::string id = sketchId_;
   sketchId_.clear();
+  scene_->setActiveSketch({});
   const int n = static_cast<int>(doc_.features().size());
   if (sketchSavedActive_ > 0) doc_.setRollbackIndex(sketchSavedActive_ >= n ? -1 : sketchSavedActive_ - 1);
   recomputeAndRefresh();
@@ -637,10 +698,81 @@ bool MainWindow::runFeatureEditor(const QString& title, const std::string& featu
   return true;
 }
 
+void MainWindow::setSnapStep(double mm) {
+  sketch_->setSnapStep(mm);
+  if (snapBox_) {
+    const int i = snapBox_->findData(mm);
+    if (i >= 0 && i != snapBox_->currentIndex()) snapBox_->setCurrentIndex(i);
+  }
+  statusBar()->showMessage(QString("Snap step %1 mm. Hold Ctrl to place points freely.").arg(mm), 4000);
+}
+
+std::string MainWindow::addFaceExtrude(const std::string& bodyId, const std::string& faceRef, const std::string& distance,
+                                       doc::ExtrudeOperation op, std::string* error) {
+  if (!doc_.feature(bodyId)) {
+    if (error) *error = "Choose a face of a body to extrude";
+    return {};
+  }
+  const std::string id = doc_.nextId("Extrude");
+  insertFeature(doc::ExtrudeFeature::onFace(id, bodyId, faceRef, distance, op), "Extrude face");
+  if (op != doc::ExtrudeOperation::NewBody) doc_.redirectLaterSteps(id, bodyId);
+  currentFeature_ = id;
+  recomputeAndRefresh();
+  if (error) *error = doc_.feature(id)->error;
+  return id;
+}
+
+void MainWindow::faceExtrudeDialog(const std::string& bodyId, const std::string& faceRef) {
+  undo_.record(doc_, "Extrude face");
+  const std::string id = doc_.nextId("Extrude");
+  doc_.insertFeature(doc::ExtrudeFeature::onFace(id, bodyId, faceRef, "10 mm", doc::ExtrudeOperation::Join));
+  currentFeature_ = id;
+  recomputeAndRefresh();
+
+  auto* extra = new QWidget;
+  auto* form = new QFormLayout(extra);
+  form->setContentsMargins(0, 0, 0, 0);
+  auto* opBox = new QComboBox;
+  opBox->addItem("Join (pull the face out)", static_cast<int>(doc::ExtrudeOperation::Join));
+  opBox->addItem("Cut (push the face in)", static_cast<int>(doc::ExtrudeOperation::Cut));
+  opBox->addItem("New Body", static_cast<int>(doc::ExtrudeOperation::NewBody));
+  form->addRow("Operation", opBox);
+  connect(opBox, &QComboBox::currentIndexChanged, this, [this, id, opBox] {
+    auto* e = dynamic_cast<doc::ExtrudeFeature*>(doc_.feature(id));
+    if (!e) return;
+    e->operation = static_cast<doc::ExtrudeOperation>(opBox->currentData().toInt());
+    recomputeAndRefresh();
+  });
+  if (runFeatureEditor("Extrude face of " + QString::fromStdString(bodyId), id, extra)) {
+    if (auto* e = dynamic_cast<doc::ExtrudeFeature*>(doc_.feature(id)); e && e->operation != doc::ExtrudeOperation::NewBody) {
+      doc_.redirectLaterSteps(id, bodyId);
+      recomputeAndRefresh();
+    }
+  }
+}
+
 void MainWindow::extrudeDialog() {
+  // A selected sketch wins, then a selected flat face, then the most recent
+  // unused sketch.
+  bool sketchSelected = false;
+  for (const auto& r : selection_)
+    sketchSelected = sketchSelected || dynamic_cast<const doc::SketchFeature*>(doc_.feature(r.featureId));
+  if (!sketchSelected) {
+    std::string body, face, why;
+    if (selectedPlanarFace(body, face, &why)) {
+      faceExtrudeDialog(body, face);
+      return;
+    }
+    if (!why.empty()) {
+      const QString msg = QString::fromStdString(why) + ".";
+      statusBar()->showMessage(msg, 8000);
+      if (!promptsDisabled()) QMessageBox::information(this, "Extrude", msg);
+      return;
+    }
+  }
   const std::string sketchId = sketchForExtrude();
   if (sketchId.empty()) {
-    const QString msg = "Nothing to extrude yet. Draw a sketch first (S), or click a sketch in the timeline.";
+    const QString msg = "Nothing to extrude yet. Draw a sketch first (S), or select a flat face of a body (3, then click).";
     statusBar()->showMessage(msg, 8000);
     if (!promptsDisabled()) QMessageBox::information(this, "Extrude", msg);
     return;

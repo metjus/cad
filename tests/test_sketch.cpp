@@ -7,6 +7,7 @@
 #include <GProp_GProps.hxx>
 #include <TopExp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopoDS.hxx>
 #include <gtest/gtest.h>
 
 using namespace hcad;
@@ -143,4 +144,69 @@ TEST(Sketch, CutAndJoinKeepNames) {
   EXPECT_NEAR(volume(join.shape.shape()), 16000 + M_PI * 25 * 5, 1e-4);
   EXPECT_TRUE(join.shape.resolve("Boss.End.C1"));
   EXPECT_EQ(join.shape.unnamedFaceCount(), 0u);
+}
+
+static TopoDS_Face face(const kernel::NamedShape& s, const std::string& n) { return TopoDS::Face(*s.resolve(n)); }
+
+TEST(SketchOnFace, FrameOfBoxFacesReadsNaturally) {
+  auto box = kernel::makeBox(40, 30, 10, "Box1");
+  gp_Ax3 f;
+  ASSERT_EQ(kernel::planarFaceFrame(box.shape.shape(), face(box.shape, "Box1.Top"), f), "");
+  EXPECT_NEAR(f.Direction().Z(), 1, 1e-12);
+  EXPECT_NEAR(f.XDirection().X(), 1, 1e-12);
+  EXPECT_NEAR(f.Location().Z(), 10, 1e-9);
+  EXPECT_NEAR(f.Location().X(), 0, 1e-9); // world origin projected: grid matches world mm
+  ASSERT_EQ(kernel::planarFaceFrame(box.shape.shape(), face(box.shape, "Box1.Bottom"), f), "");
+  EXPECT_NEAR(f.Direction().Z(), -1, 1e-12); // out of the material
+  // OCCT box naming: Left is the -Y wall, Front the +X wall.
+  ASSERT_EQ(kernel::planarFaceFrame(box.shape.shape(), face(box.shape, "Box1.Left"), f), "");
+  EXPECT_NEAR(f.Direction().Y(), -1, 1e-12);
+  EXPECT_NEAR(f.YDirection().Z(), 1, 1e-12); // walls: v points up
+  EXPECT_NEAR(f.XDirection().X(), 1, 1e-12); // seen from the front, u runs to the right
+  ASSERT_EQ(kernel::planarFaceFrame(box.shape.shape(), face(box.shape, "Box1.Front"), f), "");
+  EXPECT_NEAR(f.Direction().X(), 1, 1e-12);
+  EXPECT_NEAR(f.YDirection().Z(), 1, 1e-12);
+  EXPECT_NEAR(f.XDirection().Y(), 1, 1e-12);
+}
+
+TEST(SketchOnFace, RejectsCurvedFaces) {
+  auto s = kernel::makeSketchFaces(SketchPlane::XY, 0, {circle("C1", 0, 0, 10)}, "S");
+  auto cyl = kernel::extrudeFaces(s.shape, gp::DZ(), 5, "E");
+  gp_Ax3 f;
+  EXPECT_NE(kernel::planarFaceFrame(cyl.shape.shape(), face(cyl.shape, "E.C1.1"), f), "");
+}
+
+TEST(SketchOnFace, PocketInTopFace) {
+  auto box = kernel::makeBox(40, 30, 10, "Box1");
+  gp_Ax3 f;
+  ASSERT_EQ(kernel::planarFaceFrame(box.shape.shape(), face(box.shape, "Box1.Top"), f), "");
+  auto s = kernel::makeSketchFaces(f, {circle("C1", 20, 15, 10)}, "S1");
+  ASSERT_TRUE(s.ok()) << s.error;
+  EXPECT_NEAR(centre(*s.shape.resolve("S1.C1")).Z(), 10, 1e-9);
+  auto tool = kernel::extrudeFaces(s.shape, f.Direction(), -4, "Hole");
+  auto cut = kernel::combine(box.shape, tool.shape, kernel::BooleanOp::Cut);
+  ASSERT_TRUE(cut.ok()) << cut.error;
+  EXPECT_NEAR(volume(cut.shape.shape()), 12000 - M_PI * 25 * 4, 1e-4);
+}
+
+TEST(SketchOnFace, PressPullJoinAndCut) {
+  auto box = kernel::makeBox(40, 30, 10, "Box1");
+  auto up = kernel::extrudeBodyFace(box.shape, "Box1.Top", 5, "Pull");
+  ASSERT_TRUE(up.ok()) << up.error;
+  EXPECT_NEAR(volume(up.shape.shape()), 40 * 30 * 5, 1e-6);
+  EXPECT_TRUE(up.shape.resolve("Pull.End"));
+  EXPECT_TRUE(up.shape.resolve("Pull.Box1.Front")); // side face swept from the edge shared with Front
+  EXPECT_EQ(up.shape.unnamedFaceCount(), 0u);
+  auto joined = kernel::combine(box.shape, up.shape, kernel::BooleanOp::Join);
+  ASSERT_TRUE(joined.ok()) << joined.error;
+  EXPECT_NEAR(volume(joined.shape.shape()), 40 * 30 * 15, 1e-6);
+  EXPECT_NEAR(centre(*joined.shape.resolve("Pull.End")).Z(), 15, 1e-9);
+
+  auto in = kernel::extrudeBodyFace(box.shape, "Box1.Right", -3, "Push");
+  ASSERT_TRUE(in.ok()) << in.error;
+  auto cut = kernel::combine(box.shape, in.shape, kernel::BooleanOp::Cut);
+  ASSERT_TRUE(cut.ok()) << cut.error;
+  EXPECT_NEAR(volume(cut.shape.shape()), 40 * 27 * 10, 1e-6); // Right is the +Y wall
+
+  EXPECT_FALSE(kernel::extrudeBodyFace(box.shape, "Box1.Nope", 5, "X").ok());
 }

@@ -1,6 +1,8 @@
 #include "document/Features.h"
 #include "kernel/Primitives.h"
 
+#include <TopoDS.hxx>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -148,7 +150,20 @@ SketchFeature::SketchFeature(std::string id, kernel::SketchPlane p, std::string 
 }
 
 std::string SketchFeature::summary() const {
-  return std::string("Sketch on ") + kernel::toString(plane) + ", " + std::to_string(entities_.size()) + " profile(s)";
+  const std::string where = onFace() ? "a face of " + faceFeature : std::string(kernel::toString(plane));
+  return "Sketch on " + where + ", " + std::to_string(entities_.size()) + " profile(s)";
+}
+
+std::vector<std::string> SketchFeature::dependencies() const {
+  if (onFace()) return {faceFeature};
+  return {};
+}
+
+gp_Ax3 SketchFeature::frame() const {
+  if (!onFace()) return kernel::sketchFrame(plane, value("Offset"));
+  gp_Ax3 f = faceFrame_;
+  f.Translate(gp_Vec(f.Direction()) * value("Offset"));
+  return f;
 }
 
 std::string SketchFeature::freeName(char prefix) const {
@@ -251,12 +266,19 @@ std::vector<kernel::Profile2D> SketchFeature::profiles() const {
   return out;
 }
 
-std::string SketchFeature::execute(const FeatureContext&) {
+std::string SketchFeature::execute(const FeatureContext& ctx) {
+  if (onFace()) {
+    const Feature* body = ctx.findFeature(faceFeature);
+    if (!body || body->result.body.isNull()) return "Body '" + faceFeature + "' is not available";
+    auto sub = body->result.body.resolve(faceRef);
+    if (!sub || sub->ShapeType() != TopAbs_FACE) return "The face this sketch is on (" + faceRef + ") no longer exists";
+    if (auto err = kernel::planarFaceFrame(body->result.body.shape(), TopoDS::Face(*sub), faceFrame_); !err.empty()) return err;
+  }
   if (entities_.empty()) return {}; // an empty sketch is fine, it just has no faces yet
   for (const auto& e : entities_)
     if (e.kind == SketchEntity::Kind::Rectangle && (std::abs(value(e.name + ".W")) < 1e-6 || std::abs(value(e.name + ".H")) < 1e-6))
       return "Rectangle " + e.name + " needs a non-zero width and height";
-  auto r = kernel::makeSketchFaces(plane, value("Offset"), profiles(), id());
+  auto r = kernel::makeSketchFaces(frame(), profiles(), id());
   if (!r.ok()) return r.error;
   result.body = r.shape;
   return {};
@@ -286,24 +308,61 @@ ExtrudeFeature::ExtrudeFeature(std::string id, std::string sketchId, std::string
   addParam("Distance", "Distance", ParamKind::Length, std::move(distance));
 }
 
+std::unique_ptr<ExtrudeFeature> ExtrudeFeature::onFace(std::string id, std::string bodyId, std::string ref,
+                                                       std::string distance, ExtrudeOperation op) {
+  auto f = std::make_unique<ExtrudeFeature>(std::move(id), std::move(bodyId), std::move(distance), op);
+  f->faceRef = std::move(ref);
+  return f;
+}
+
 std::vector<std::string> ExtrudeFeature::dependencies() const {
   auto d = Feature::dependencies();
-  if (operation != ExtrudeOperation::NewBody && !targetId.empty()) d.push_back(targetId);
+  if (!isFaceMode() && operation != ExtrudeOperation::NewBody && !targetId.empty()) d.push_back(targetId);
   return d;
 }
 
+std::vector<std::string> ExtrudeFeature::consumes() const {
+  if (isFaceMode() && operation == ExtrudeOperation::NewBody) return {}; // the body stays
+  return dependencies();
+}
+
 std::string ExtrudeFeature::passThroughId() const {
+  if (isFaceMode()) return operation == ExtrudeOperation::NewBody ? std::string() : inputId();
   return operation == ExtrudeOperation::NewBody ? std::string() : targetId;
 }
 
 std::string ExtrudeFeature::summary() const {
-  char b[160];
+  char b[320];
+  if (isFaceMode()) {
+    std::snprintf(b, sizeof b, "%s face of %s by %.2f mm",
+                  operation == ExtrudeOperation::Cut ? "Push" : "Pull", inputId().c_str(), value("Distance"));
+    return b;
+  }
   std::snprintf(b, sizeof b, "Extrude %.2f mm (%s%s%s)", value("Distance"), toString(operation),
                 operation == ExtrudeOperation::NewBody ? "" : " with ", targetId.c_str());
   return b;
 }
 
 std::string ExtrudeFeature::execute(const FeatureContext& ctx) {
+  if (isFaceMode()) {
+    const Feature* body = ctx.findFeature(inputId());
+    if (!body || body->result.body.isNull()) return "Body '" + inputId() + "' is not available";
+    // Cut pushes the face into the material, the others pull it out.
+    const double d = operation == ExtrudeOperation::Cut ? -value("Distance") : value("Distance");
+    auto tool = kernel::extrudeBodyFace(body->result.body, faceRef, d, id());
+    if (!tool.ok()) return tool.error;
+    if (operation == ExtrudeOperation::NewBody) {
+      result.body = tool.shape;
+      return {};
+    }
+    const auto op = operation == ExtrudeOperation::Join  ? kernel::BooleanOp::Join
+                    : operation == ExtrudeOperation::Cut ? kernel::BooleanOp::Cut
+                                                         : kernel::BooleanOp::Intersect;
+    auto r = kernel::combine(body->result.body, tool.shape, op);
+    if (!r.ok()) return r.error;
+    result.body = r.shape;
+    return {};
+  }
   const Feature* f = ctx.findFeature(inputId());
   const auto* sketch = dynamic_cast<const SketchFeature*>(f);
   if (!sketch) return "Extrude needs a sketch as its input";

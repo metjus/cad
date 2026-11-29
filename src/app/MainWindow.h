@@ -12,6 +12,7 @@
 #include <QMainWindow>
 #include <memory>
 
+class QComboBox;
 class QFormLayout;
 class QGroupBox;
 class QLabel;
@@ -85,6 +86,8 @@ public:
 
   // ---- Modelling (used by commands, dialogs and tests)
   std::string startSketch(kernel::SketchPlane plane, const std::string& offset = "0 mm");
+  // Sketch on a planar face of a body (face given by its persistent name).
+  std::string startSketchOnFace(const std::string& bodyId, const std::string& faceRef, std::string* error = nullptr);
   void editSketch(const std::string& id);
   void finishSketch();
   bool inSketch() const;
@@ -93,6 +96,10 @@ public:
   // Returns the new feature id, or empty with `error` set.
   std::string addExtrude(const std::string& sketchId, const std::string& distance, doc::ExtrudeOperation op,
                          const std::string& targetId, std::string* error = nullptr);
+  // Pulls a planar face of a body out (Join) or pushes it in (Cut).
+  std::string addFaceExtrude(const std::string& bodyId, const std::string& faceRef, const std::string& distance,
+                             doc::ExtrudeOperation op, std::string* error = nullptr);
+  void setSnapStep(double mm);
   std::string addEdgeBlend(doc::EdgeBlendFeature::Kind kind, const std::vector<SelectionRef>& edges, const std::string& size,
                            std::string* error = nullptr);
   void setMarker(int activeCount);
@@ -143,6 +150,9 @@ private:
   // preview. Cancel reverts the insertion.
   bool runFeatureEditor(const QString& title, const std::string& featureId, QWidget* extra = nullptr);
   std::string sketchForExtrude() const;
+  // First selected planar face of a solid (body id, face name); false if none.
+  bool selectedPlanarFace(std::string& bodyId, std::string& faceRef, std::string* why = nullptr) const;
+  void faceExtrudeDialog(const std::string& bodyId, const std::string& faceRef);
   std::string insertFeature(std::unique_ptr<doc::Feature> f, const QString& label);
 
   Preferences prefs_;
@@ -191,6 +201,7 @@ private:
   QDockWidget* timelineDock_ = nullptr;
   SketchMode* sketch_ = nullptr;
   QToolBar* sketchBar_ = nullptr;
+  QComboBox* snapBox_ = nullptr;
   std::string sketchId_;
   int sketchSavedActive_ = -1;
 };

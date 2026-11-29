@@ -73,6 +73,7 @@ json featureToJson(const Feature& f) {
     j["v"] = c->v;
   } else if (const auto* s = dynamic_cast<const SketchFeature*>(&f)) {
     j["plane"] = kernel::toString(s->plane);
+    if (s->onFace()) j["face"] = json{{"feature", s->faceFeature}, {"ref", s->faceRef}};
     json ents = json::array();
     for (const auto& en : s->entities()) {
       json je{{"kind", toString(en.kind)}, {"name", en.name}};
@@ -83,6 +84,7 @@ json featureToJson(const Feature& f) {
   } else if (const auto* x = dynamic_cast<const ExtrudeFeature*>(&f)) {
     j["operation"] = toString(x->operation);
     if (!x->targetId.empty()) j["target"] = x->targetId;
+    if (x->isFaceMode()) j["face"] = x->faceRef;
   }
   return j;
 }
@@ -106,6 +108,11 @@ std::unique_ptr<Feature> featureFromJson(const json& j, std::string& err) {
     kernel::SketchPlane plane;
     if (!kernel::sketchPlaneFromString(j.value("plane", ""), plane)) { err = id + ": unknown sketch plane"; return nullptr; }
     auto s = std::make_unique<SketchFeature>(id, plane);
+    if (j.contains("face")) {
+      s->faceFeature = j["face"].value("feature", "");
+      s->faceRef = j["face"].value("ref", "");
+      if (s->faceFeature.empty() || s->faceRef.empty()) { err = id + ": incomplete sketch face reference"; return nullptr; }
+    }
     for (const auto& je : j.value("entities", json::array())) {
       SketchEntity e;
       const std::string kind = je.value("kind", "");
@@ -121,7 +128,9 @@ std::unique_ptr<Feature> featureFromJson(const json& j, std::string& err) {
   } else if (type == "Extrude") {
     ExtrudeOperation op = ExtrudeOperation::NewBody;
     if (!extrudeOperationFromString(j.value("operation", "New Body"), op)) { err = id + ": unknown extrude operation"; return nullptr; }
-    f = std::make_unique<ExtrudeFeature>(id, input, "10 mm", op, j.value("target", ""));
+    auto x = std::make_unique<ExtrudeFeature>(id, input, "10 mm", op, j.value("target", ""));
+    x->faceRef = j.value("face", "");
+    f = std::move(x);
   } else {
     err = "Unknown feature type '" + type + "' (" + id + "). The file was probably made by a newer HybridCAD.";
     return nullptr;

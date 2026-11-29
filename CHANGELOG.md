@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.2-alpha — unreleased
+
+Fixes after the owner's test of 0.2.1.
+
+- Sketch on a face: select a flat face (3, click) and press S. The sketch
+  follows the face when earlier steps change (the face is stored by its
+  persistent name). Edges and vertices are not used as sketch planes.
+- The sketch being edited and the shape being drawn are always drawn on top
+  of the model, so a sketch inside or on a body is never hidden.
+- An amber cross marks the snapped point under the mouse.
+- Snap step in the sketch toolbar: 0.5, 1, 2, 5 or 10 mm. The grid lines
+  follow the snap step while sketching.
+- Extrude a face: select a flat face of a body and press E. Join pulls the
+  face out, Cut pushes it in, New Body makes a separate solid.
+- Project format version 2 (sketches on faces, face extrudes). Older
+  HybridCAD versions refuse these files with a clear message instead of
+  opening them wrongly.
+
 ## 0.2.0-alpha — unreleased
 
 Phase 2: projects, history and the first modelling tools.

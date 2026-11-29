@@ -82,7 +82,11 @@ public:
   // parallel to it.
   bool planePoint(const QPoint& px, const gp_Pln& plane, gp_Pnt& out) const;
   // Moves the construction grid onto a sketch plane (default: XY).
-  void setGridPlane(const gp_Ax3& plane);
+  // Looks against `normal` (the eye sits on the normal side) with `up` up.
+  void lookAlong(const gp_Dir& normal, const gp_Dir& up);
+  // `step` is the spacing of the grid lines in mm.
+  void setGridPlane(const gp_Ax3& plane, double step = 10.0);
+  double gridStep() const { return gridStep_; }
   // Physical pixels per logical pixel.
   double pixelRatio() const { return devicePixelRatioF(); }
 
@@ -119,6 +123,7 @@ private:
   SelectionMode mode_ = SelectionMode::Object;
   Handle(AIS_ViewCube) cube_;
   bool grid_ = true, axes_ = true, cubeOn_ = true;
+  double gridStep_ = 10.0;
   std::set<const AIS_InteractiveObject*> helpers_;
 
   enum class Drag { None, Orbit, Pan, Zoom } drag_ = Drag::None;

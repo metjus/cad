@@ -1,5 +1,6 @@
 #include "app/OcctViewWidget.h"
 
+#include <algorithm>
 #include <AIS_AnimationCamera.hxx>
 #include <AIS_Shape.hxx>
 #include <AIS_Trihedron.hxx>
@@ -277,6 +278,14 @@ void OcctViewWidget::fitAll() {
   view_->Redraw();
 }
 
+void OcctViewWidget::lookAlong(const gp_Dir& n, const gp_Dir& up) {
+  if (view_.IsNull()) return;
+  view_->SetProj(n.X(), n.Y(), n.Z());
+  view_->SetUp(up.X(), up.Y(), up.Z());
+  fitAll();
+  emit viewOrientationChanged();
+}
+
 void OcctViewWidget::setStandardView(V3d_TypeOfOrientation o) {
   if (view_.IsNull()) return;
   view_->SetProj(o);
@@ -368,9 +377,14 @@ bool OcctViewWidget::planePoint(const QPoint& px, const gp_Pln& plane, gp_Pnt& o
   return true;
 }
 
-void OcctViewWidget::setGridPlane(const gp_Ax3& plane) {
+void OcctViewWidget::setGridPlane(const gp_Ax3& plane, double step) {
+  gridStep_ = step;
   if (viewer_.IsNull()) return;
   viewer_->SetPrivilegedPlane(plane);
+  viewer_->SetRectangularGridValues(0, 0, step, step, 0);
+  // About 200 lines each way, at least 200 mm, at most 1000 mm.
+  const double half = std::clamp(step * 100, 200.0, 1000.0);
+  viewer_->SetRectangularGridGraphicValues(half, half, 0);
   if (grid_) viewer_->ActivateGrid(Aspect_GT_Rectangular, Aspect_GDM_Lines);
   redraw();
 }

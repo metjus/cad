@@ -14,6 +14,7 @@
 #include <QDir>
 #include <QFile>
 #include <QPainter>
+#include <QMouseEvent>
 #include <QTimer>
 #include <Graphic3d_Camera.hxx>
 #include <algorithm>
@@ -209,6 +210,7 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
     {
       w->newEmptyProject(false);
       r.settle();
+      if (!w->viewport()->perspective()) w->commands().trigger("view.perspective"); // default projection
       const std::string sk = w->startSketch(kernel::SketchPlane::XY);
       r.settle();
       r.check(w->inSketch(), "new sketch opens sketch mode");
@@ -227,9 +229,18 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       }
       r.settle();
       // Real viewport clicks: pixel -> plane -> 1 mm snap.
-      auto click = [&](double x, double y) {
-        const QPoint px = w->viewport()->project(x, y, 0);
-        w->sketchMode()->toolClick(px, Qt::NoModifier);
+      // Real mouse events through the viewport widget, as a user clicks.
+      auto click = [&](double x, double y, double z = 0) {
+        const QPoint px = w->viewport()->project(x, y, z);
+        const double dpr = w->viewport()->devicePixelRatioF();
+        const QPointF local(px.x() / dpr, px.y() / dpr);
+        const QPointF global = w->viewport()->mapToGlobal(local);
+        QMouseEvent move(QEvent::MouseMove, local, global, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(w->viewport(), &move);
+        QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(w->viewport(), &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(w->viewport(), &release);
         r.settle();
       };
       w->commands().trigger("sketch.rectangle");
@@ -293,6 +304,69 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       r.settle();
       r.shot("14_broken_step");
       r.check(w->undo() && w->document().feature(cut)->status == doc::FeatureStatus::Ok, "undo restores the deleted step");
+
+      // ---- 0.2.2: sketch on a selected face, snap step, face extrude
+      w->newEmptyProject(false);
+      r.settle();
+      const std::string base = w->startSketch(kernel::SketchPlane::XY);
+      w->commands().trigger("sketch.rectangle");
+      w->sketchMode()->clickAt(0, 0);
+      w->sketchMode()->clickAt(60, 40);
+      w->finishSketch();
+      const std::string block = w->addExtrude(base, "15 mm", doc::ExtrudeOperation::NewBody, {}, &err);
+      w->commands().trigger("view.iso");
+      w->setSelectionMode(SelectionMode::Face);
+      r.pickRef(block, "Extrude1.End.R1");
+      r.check(w->selectionText().contains("Extrude1.End.R1"), "top face selected: " + w->selectionText());
+      w->commands().trigger("create.sketch");
+      r.settle();
+      auto* fs = dynamic_cast<doc::SketchFeature*>(w->document().feature(w->activeSketch()));
+      r.check(w->inSketch() && fs && fs->onFace() && fs->faceRef == "Extrude1.End.R1",
+              "S with a face selected starts a sketch on that face");
+      w->viewport()->view()->Proj(dx, dy, dz);
+      r.check(std::abs(dz - 1.0) < 1e-6, "the view turns to face the sketched face");
+      r.check(std::abs(w->sketchMode()->frame().Location().Z() - 15) < 1e-9, "sketch plane lies on the face (z = 15)");
+      w->setSnapStep(5);
+      r.check(w->viewport()->gridStep() == 5.0, "grid follows the 5 mm snap step");
+      w->commands().trigger("sketch.rectangle");
+      click(11.4, 8.7, 15); // snaps to (10, 10)
+      click(28.9, 31.2, 15); // snaps to (30, 30)
+      r.check(fs && fs->entities().size() == 1 && fs->param("R1.X")->expression == "10 mm" && fs->param("R1.W")->expression == "20 mm" &&
+                fs->param("R1.H")->expression == "20 mm",
+              QString("clicks on the face snap to the 5 mm grid (%1, %2 x %3)")
+                .arg(fs && fs->param("R1.X") ? QString::fromStdString(fs->param("R1.X")->expression) : "-",
+                     fs && fs->param("R1.W") ? QString::fromStdString(fs->param("R1.W")->expression) : "-",
+                     fs && fs->param("R1.H") ? QString::fromStdString(fs->param("R1.H")->expression) : "-"));
+      r.check(w->document().tipFeatures().size() == 2, "the block stays visible under the sketch");
+      w->commands().trigger("sketch.circle");
+      click(45, 20, 15);
+      w->sketchMode()->toolHover(w->viewport()->project(52, 21, 15), Qt::NoModifier);
+      gp_Pnt2d cur;
+      r.check(w->sketchMode()->cursor(cur) && std::abs(cur.X() - 50) < 1e-9 && std::abs(cur.Y() - 20) < 1e-9,
+              "snap cross sits on the snapped grid point");
+      r.settle();
+      r.shot("15_sketch_on_face");
+      w->sketchMode()->cancelCurrent();
+      w->finishSketch();
+      w->setSelectionMode(SelectionMode::Object);
+      w->commands().trigger("create.extrude"); // no prompts: Join 10 mm into the block
+      const auto tips2 = w->document().tipFeatures();
+      const auto* boss = tips2.size() == 1 ? dynamic_cast<const doc::ExtrudeFeature*>(tips2[0]) : nullptr;
+      r.check(boss && boss->status == doc::FeatureStatus::Ok && boss->inputId() == fs->id(), "E extrudes the face sketch into the block");
+
+      w->commands().trigger("view.iso");
+      w->setSelectionMode(SelectionMode::Face);
+      r.pickRef(boss->id(), "Extrude1.R1.1");
+      r.check(w->selectionText().contains("Extrude1.R1.1"), "front face selected: " + w->selectionText());
+      w->commands().trigger("create.extrude");
+      const auto tips3 = w->document().tipFeatures();
+      const auto* pull = tips3.size() == 1 ? dynamic_cast<const doc::ExtrudeFeature*>(tips3[0]) : nullptr;
+      r.check(pull && pull->isFaceMode() && pull->status == doc::FeatureStatus::Ok,
+              "E with a face selected pulls the face out" + QString(pull ? " (" + QString::fromStdString(pull->error) + ")" : ""));
+      w->setSelectionMode(SelectionMode::Object);
+      w->viewport()->fitAll();
+      r.settle();
+      r.shot("16_face_extrude");
     }
     std::printf("SMOKE TEST %s (%d failure(s))\n", r.failures ? "FAILED" : "PASSED", r.failures);
     QApplication::exit(r.failures ? 1 : 0);
