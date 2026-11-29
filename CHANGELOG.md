@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.3-alpha — unreleased
+
+Smoother interaction, after the owner's test of 0.2.2.
+
+- The camera moves smoothly (about a third of a second) into a sketch, back
+  to the previous view when the sketch is finished, and for the standard
+  views (7, 8, 9, 0, view cube). Any mouse action ends the move at once.
+- No more blinking while a value is previewed: the viewport is redrawn once
+  per change, never half-built.
+- Drag arrow for Extrude (sketch or face), Fillet and Chamfer: drag it in
+  the view and the model updates live; the value is shown at the arrow tip
+  and written into the dialog. Ctrl while dragging gives 0.01 mm steps.
+  Typing a value still works.
+- The feature dialog no longer blocks the viewport: you can orbit, pan and
+  zoom while it is open. Other commands wait until it is closed.
+
 ## 0.2.2-alpha — unreleased
 
 Fixes after the owner's test of 0.2.1.

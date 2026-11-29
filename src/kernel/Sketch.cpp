@@ -24,6 +24,12 @@
 #include <gp_Circ.hxx>
 #include <gp_Pln.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepGProp.hxx>
+#include <BRepGProp_Face.hxx>
+#include <BRep_Tool.hxx>
+#include <GProp_GProps.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <map>
@@ -469,6 +475,46 @@ OpResult extrudeBodyFace(const NamedShape& body, const std::string& faceRef, dou
     r.error = std::string("Kernel exception: ") + e.GetMessageString();
   }
   return r;
+}
+
+gp_Pnt facesCentre(const TopoDS_Shape& s) {
+  GProp_GProps g;
+  BRepGProp::SurfaceProperties(s, g);
+  return g.CentreOfMass();
+}
+
+std::string edgeHandle(const NamedShape& body, const std::string& edgeRef, gp_Pnt& base, gp_Dir& dir) {
+  auto sub = body.resolve(edgeRef);
+  if (!sub || sub->ShapeType() != TopAbs_EDGE) return "Edge '" + edgeRef + "' no longer exists";
+  try {
+    const TopoDS_Edge edge = TopoDS::Edge(*sub);
+    BRepAdaptor_Curve c(edge);
+    base = c.Value((c.FirstParameter() + c.LastParameter()) / 2);
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(body.shape(), TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    if (!edgeFaces.Contains(edge)) return "The edge has no faces";
+    gp_Vec sum(0, 0, 0);
+    int n = 0;
+    for (TopTools_ListOfShape::Iterator it(edgeFaces.FindFromKey(edge)); it.More(); it.Next()) {
+      const TopoDS_Face f = TopoDS::Face(it.Value());
+      GeomAPI_ProjectPointOnSurf proj(base, BRep_Tool::Surface(f));
+      if (!proj.IsDone() || proj.NbPoints() == 0) continue;
+      double u, v;
+      proj.LowerDistanceParameters(u, v);
+      BRepGProp_Face gf(f);
+      gp_Pnt p;
+      gp_Vec nrm;
+      gf.Normal(u, v, p, nrm); // respects the face orientation: points out of the material
+      if (nrm.Magnitude() < 1e-12) continue;
+      sum += nrm.Normalized();
+      ++n;
+    }
+    if (n == 0 || sum.Magnitude() < 1e-9) return "Could not find the direction of the edge";
+    dir = gp_Dir(sum);
+    return {};
+  } catch (const Standard_Failure& e) {
+    return std::string("Kernel exception: ") + e.GetMessageString();
+  }
 }
 
 } // namespace hcad::kernel

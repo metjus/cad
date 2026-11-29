@@ -45,18 +45,29 @@ const CommandDef* CommandRegistry::def(const QString& id) const {
 bool CommandRegistry::trigger(const QString& id) {
   const CommandDef* d = def(id);
   if (!d || !d->run) return false;
-  if (d->enabled && !d->enabled()) return false;
+  if (!isEnabled(*d)) return false;
   d->run();
   emit triggered(id);
   refreshStates();
   return true;
 }
 
+bool CommandRegistry::isEnabled(const CommandDef& d) const {
+  if (locked_ && !allowed_.contains(d.category)) return false;
+  return !d.enabled || d.enabled();
+}
+
+void CommandRegistry::setLocked(bool on, QStringList allowedCategories) {
+  locked_ = on;
+  allowed_ = std::move(allowedCategories);
+  refreshStates();
+}
+
 void CommandRegistry::refreshStates() {
   for (const auto& d : defs_) {
     QAction* a = actions_.value(d.id);
     if (!a) continue;
-    a->setEnabled(!d.enabled || d.enabled());
+    a->setEnabled(isEnabled(d));
     if (d.checkable && d.checked) {
       const QSignalBlocker block(a);
       a->setChecked(d.checked());
@@ -70,7 +81,7 @@ QStringList CommandRegistry::search(const QString& query) const {
   const std::string q = query.trimmed().toStdString();
   for (size_t i = 0; i < defs_.size(); ++i) {
     const auto& d = defs_[i];
-    if (d.enabled && !d.enabled()) continue;
+    if (!isEnabled(d)) continue;
     int s = fuzzyScore(q, d.text.toStdString());
     // Also match against "Category: Name" and the description, weaker.
     s = std::max(s, fuzzyScore(q, (d.category + " " + d.text).toStdString()) - 30);

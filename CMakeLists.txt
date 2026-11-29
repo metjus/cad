@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
-project(HybridCAD VERSION 0.2.2 LANGUAGES CXX)
+project(HybridCAD VERSION 0.2.3 LANGUAGES CXX)
 
 # Full SemVer of the build. CI overrides it to produce consecutive releases
 # from one commit (e.g. the 0.1.1-alpha used by the update round-trip test).
-set(HCAD_VERSION_FULL "${PROJECT_VERSION}-alpha" CACHE STRING "Full SemVer version, e.g. 0.2.2-alpha")
+set(HCAD_VERSION_FULL "${PROJECT_VERSION}-alpha" CACHE STRING "Full SemVer version, e.g. 0.2.3-alpha")
 if(NOT HCAD_VERSION_FULL MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)")
   message(FATAL_ERROR "HCAD_VERSION_FULL must start with MAJOR.MINOR.PATCH, got '${HCAD_VERSION_FULL}'")
 endif()

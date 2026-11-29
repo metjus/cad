@@ -3,11 +3,14 @@
 #include "app/AppPaths.h"
 #include "app/Icons.h"
 #include "app/MainWindow.h"
+#include "app/DragHandle.h"
 #include "app/SketchMode.h"
 #include "app/TimelineWidget.h"
 #include "app/Version.h"
 
 #include <TopoDS.hxx>
+#include <QEventLoop>
+#include <map>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -564,9 +567,10 @@ void MainWindow::editSketch(const std::string& id) {
   recomputeAndRefresh();
   s = dynamic_cast<doc::SketchFeature*>(doc_.feature(id));
   const gp_Ax3 frame = s->frame();
+  if (view_->isReady()) sketchCamera_ = view_->cameraCopy();
   sketch_->begin(frame);
-  if (s->onFace()) view_->lookAlong(frame.Direction(), frame.YDirection());
-  else view_->setStandardView(viewFor(s->plane));
+  if (s->onFace()) view_->lookAlong(frame.Direction(), frame.YDirection(), true);
+  else view_->setStandardView(viewFor(s->plane), true);
   sketchBar_->show();
   setSelectionMode(SelectionMode::Object);
   showFeature(id);
@@ -581,6 +585,8 @@ void MainWindow::finishSketch() {
   const std::string id = sketchId_;
   sketchId_.clear();
   scene_->setActiveSketch({});
+  if (!sketchCamera_.IsNull()) view_->animateTo(sketchCamera_); // back to the view before the sketch
+  sketchCamera_.Nullify();
   const int n = static_cast<int>(doc_.features().size());
   if (sketchSavedActive_ > 0) doc_.setRollbackIndex(sketchSavedActive_ >= n ? -1 : sketchSavedActive_ - 1);
   recomputeAndRefresh();
@@ -638,6 +644,78 @@ std::string MainWindow::addEdgeBlend(doc::EdgeBlendFeature::Kind kind, const std
   return id;
 }
 
+bool MainWindow::handleGeometry(const std::string& featureId, gp_Pnt& base, gp_Dir& dir, std::string& key, double& min) const {
+  const doc::Feature* f = doc_.feature(featureId);
+  if (!f) return false;
+  if (const auto* b = dynamic_cast<const doc::EdgeBlendFeature*>(f)) {
+    const doc::Feature* in = doc_.feature(b->inputId());
+    if (!in || in->result.body.isNull() || b->edgeRefs.empty()) return false;
+    if (!kernel::edgeHandle(in->result.body, b->edgeRefs.front(), base, dir).empty()) return false;
+    key = b->kind == doc::EdgeBlendFeature::Kind::Chamfer ? "Distance" : "Radius";
+    min = 0.01;
+    return true;
+  }
+  if (const auto* e = dynamic_cast<const doc::ExtrudeFeature*>(f)) {
+    const doc::Feature* in = doc_.feature(e->inputId());
+    if (!in || in->result.body.isNull()) return false;
+    key = "Distance";
+    if (e->isFaceMode()) {
+      auto sub = in->result.body.resolve(e->faceRef);
+      if (!sub || sub->ShapeType() != TopAbs_FACE) return false;
+      gp_Ax3 fr;
+      if (!kernel::planarFaceFrame(in->result.body.shape(), TopoDS::Face(*sub), fr).empty()) return false;
+      base = kernel::facesCentre(*sub);
+      dir = e->operation == doc::ExtrudeOperation::Cut ? fr.Direction().Reversed() : fr.Direction();
+      min = 0.01;
+      return true;
+    }
+    const auto* sk = dynamic_cast<const doc::SketchFeature*>(in);
+    if (!sk) return false;
+    base = kernel::facesCentre(in->result.body.shape());
+    dir = sk->frame().Direction();
+    min = -1e6;
+    return true;
+  }
+  return false;
+}
+
+bool MainWindow::attachHandle(const std::string& featureId) {
+  handleFeature_ = featureId;
+  handleKey_.clear();
+  refreshHandle();
+  return handle_->visible();
+}
+
+void MainWindow::detachHandle() {
+  handleFeature_.clear();
+  handleKey_.clear();
+  handleSync_ = nullptr;
+  handle_->hide();
+}
+
+void MainWindow::refreshHandle() {
+  if (!handle_ || handleFeature_.empty()) return;
+  if (handle_->dragging() && !handleKey_.empty()) {
+    handle_->redisplay(); // keep following the mouse; geometry does not change during a drag
+    return;
+  }
+  gp_Pnt base;
+  gp_Dir dir;
+  std::string key;
+  double min = 0;
+  const doc::Feature* f = doc_.feature(handleFeature_);
+  if (!f || !handleGeometry(handleFeature_, base, dir, key, min) || !f->param(key)) {
+    handle_->hide();
+    return;
+  }
+  handleKey_ = key;
+  handle_->setRange(min, 1e6);
+  handle_->setGeometry(base, dir);
+  handle_->setValue(f->value(key));
+  if (!handle_->visible()) handle_->show();
+  else handle_->redisplay();
+}
+
 bool MainWindow::runFeatureEditor(const QString& title, const std::string& featureId, QWidget* extra) {
   if (promptsDisabled()) {
     delete extra;
@@ -662,11 +740,12 @@ bool MainWindow::runFeatureEditor(const QString& title, const std::string& featu
   };
   auto* timer = new QTimer(&dlg);
   timer->setSingleShot(true);
-  timer->setInterval(250);
+  timer->setInterval(120);
   connect(timer, &QTimer::timeout, this, [this, updateStatus] {
     recomputeAndRefresh();
     updateStatus();
   });
+  std::map<std::string, QLineEdit*> edits;
   if (doc::Feature* f = doc_.feature(featureId)) {
     for (const auto& p : f->params()) {
       auto* edit = new QLineEdit(QString::fromStdString(p.expression));
@@ -676,6 +755,7 @@ bool MainWindow::runFeatureEditor(const QString& title, const std::string& featu
           if (auto* prm = ft->param(key)) prm->expression = t.trimmed().toStdString();
         timer->start();
       });
+      edits[key] = edit;
       form->addRow(QString::fromStdString(p.label), edit);
     }
   }
@@ -686,8 +766,28 @@ bool MainWindow::runFeatureEditor(const QString& title, const std::string& featu
   connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
   form->addRow(bb);
   updateStatus();
+  // Drag arrow in the viewport; it writes the same expression as typing.
+  attachHandle(featureId);
+  handleSync_ = [this, edits, updateStatus](const QString& text) {
+    auto it = edits.find(handleKey_);
+    if (it != edits.end()) it->second->setText(text);
+    updateStatus();
+  };
+  if (handle_->visible())
+    statusBar()->showMessage("Drag the arrow in the view, or type a value. Ctrl while dragging = finer steps.", 8000);
   dlg.move(mapToGlobal(QPoint(width() - 420, 120)));
-  const bool ok = dlg.exec() == QDialog::Accepted;
+  // Not modal: the viewport stays usable for the arrow and for navigation.
+  // Other commands (except view commands) are locked meanwhile.
+  commands_->setLocked(true, {"View", "Selection"});
+  dlg.setModal(false);
+  dlg.show();
+  QEventLoop loop;
+  connect(&dlg, &QDialog::finished, &loop, &QEventLoop::quit);
+  connect(qApp, &QCoreApplication::aboutToQuit, &loop, &QEventLoop::quit);
+  loop.exec();
+  const bool ok = dlg.result() == QDialog::Accepted;
+  detachHandle();
+  commands_->setLocked(false);
   timer->stop();
   if (!ok) {
     undo_.revertLast(doc_);

@@ -4,6 +4,7 @@
 #include "app/PreferencesDialog.h"
 #include "app/WelcomeDialog.h"
 #include "app/SketchMode.h"
+#include "app/DragHandle.h"
 #include "app/TimelineWidget.h"
 #include "document/Features.h"
 
@@ -12,6 +13,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QPainter>
 #include <QMouseEvent>
@@ -36,6 +38,7 @@ struct Runner {
     if (!ok) ++failures;
   }
   void settle() {
+    w->viewport()->finishAnimation();
     for (int i = 0; i < 10; ++i) QApplication::processEvents();
     w->viewport()->redraw();
     QApplication::processEvents();
@@ -69,6 +72,7 @@ struct Runner {
   }
   // Picks the centroid of a persistently named sub-shape of a feature body.
   bool pickRef(const std::string& featureId, const std::string& ref) {
+    w->viewport()->finishAnimation();
     const auto* f = w->document().feature(featureId);
     if (!f) return false;
     auto s = f->result.body.resolve(ref);
@@ -151,6 +155,7 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       bool changed = false;
       for (int off = -40; off <= 40 && !changed; off += 4) {
         w->viewport()->pickAtPixel(cx, static_cast<int>((85 + off) * dpr), false);
+        w->viewport()->finishAnimation();
         w->viewport()->view()->Proj(dx, dy, dz);
         changed = std::abs(dy + 1.0) > 1e-3;
       }
@@ -279,6 +284,66 @@ void runSmokeTest(MainWindow* w, const QString& outDir, const QString& meshPath)
       w->viewport()->fitAll();
       r.check(w->timeline()->items().size() == 5, "timeline shows 5 steps");
       r.shot("12_model_and_timeline");
+
+      // Drag arrows (0.2.3): real mouse drag on the arrow tip changes the value.
+      auto dragHandle = [&](double target) {
+        DragHandle* h = w->dragHandle();
+        const QPoint from = h->tipPixel();
+        const gp_Pnt t = h->base().Translated(gp_Vec(h->direction()) * target);
+        const QPoint to = w->viewport()->project(t.X(), t.Y(), t.Z());
+        const double dpr = w->viewport()->devicePixelRatioF();
+        auto send = [&](QEvent::Type type, const QPoint& px, Qt::MouseButton b, Qt::MouseButtons bs) {
+          const QPointF local(px.x() / dpr, px.y() / dpr);
+          QMouseEvent ev(type, local, w->viewport()->mapToGlobal(local), b, bs, Qt::NoModifier);
+          QApplication::sendEvent(w->viewport(), &ev);
+        };
+        send(QEvent::MouseMove, from, Qt::NoButton, Qt::NoButton);
+        send(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 5; ++i) send(QEvent::MouseMove, from + (to - from) * i / 5, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        r.settle();
+      };
+      w->viewport()->fitAll();
+      r.check(w->attachHandle(fil) && w->dragHandle()->visible(), "fillet shows a drag arrow");
+      r.check(std::abs(w->dragHandle()->value() - 3.0) < 1e-9, "arrow starts at the fillet radius (3 mm)");
+      dragHandle(4.0); // the pocket wall is 5 mm from the edge
+      {
+        const auto* fp = w->document().feature(fil);
+        const double rad = fp->value("Radius");
+        r.check(std::abs(rad - 4.0) < 0.25 && fp->status == doc::FeatureStatus::Ok,
+                QString("dragging the arrow changes the radius live (%1 mm, expression '%2')")
+                  .arg(rad).arg(QString::fromStdString(fp->param("Radius")->expression)));
+      }
+      r.shot("17_fillet_arrow");
+      w->detachHandle();
+      r.check(!w->dragHandle()->visible(), "arrow disappears when the editor closes");
+      r.check(w->attachHandle(ex), "extrude shows a drag arrow");
+      dragHandle(20.0);
+      r.check(std::abs(w->document().feature(ex)->value("Distance") - 20.0) < 0.5 &&
+                w->document().feature(fil)->status == doc::FeatureStatus::Ok,
+              QString("dragging the extrude arrow changes the distance (%1 mm); later steps follow")
+                .arg(w->document().feature(ex)->value("Distance")));
+      w->detachHandle();
+      w->viewport()->fitAll();
+
+      // Smooth camera: a view command animates instead of jumping.
+      {
+        double ax, ay, az;
+        w->viewport()->view()->Proj(ax, ay, az);
+        w->commands().trigger("view.top");
+        r.check(w->viewport()->isAnimating(), "view change is animated");
+        QElapsedTimer et;
+        et.start();
+        while (et.elapsed() < 120) QApplication::processEvents();
+        double mx, my, mz;
+        w->viewport()->view()->Proj(mx, my, mz);
+        r.check(mz < 0.999 && std::abs(mz - az) > 1e-3, QString("camera is between the two views mid-way (z %1)").arg(mz));
+        r.settle();
+        w->viewport()->view()->Proj(mx, my, mz);
+        r.check(std::abs(mz - 1.0) < 1e-6, "camera ends exactly in the top view");
+        w->commands().trigger("view.iso");
+        r.settle();
+      }
 
       w->setMarker(2);
       r.check(w->document().feature(fil)->status == doc::FeatureStatus::RolledBack, "marker rolls the model back");

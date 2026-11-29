@@ -5,6 +5,7 @@
 #include "app/Logging.h"
 #include "app/PreferencesDialog.h"
 #include "app/SketchMode.h"
+#include "app/DragHandle.h"
 #include "app/TimelineWidget.h"
 #include "app/UpdateDialog.h"
 #include "app/Version.h"
@@ -20,6 +21,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QRegularExpression>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDockWidget>
@@ -318,6 +320,16 @@ void MainWindow::buildUi() {
 
   // ---- Sketch mode
   sketch_ = new SketchMode(view_);
+  handle_ = new DragHandle(view_);
+  connect(handle_, &DragHandle::dragged, this, [this](double v) {
+    doc::Feature* f = doc_.feature(handleFeature_);
+    if (!f || !f->param(handleKey_)) return;
+    const QString text = QString("%1 mm").arg(QString::number(v, 'f', 2).remove(QRegularExpression("\\.?0+$")));
+    f->param(handleKey_)->expression = text.toStdString();
+    if (handleSync_) handleSync_(text);
+    recomputeAndRefresh();
+  });
+  connect(handle_, &DragHandle::released, this, [this](double) { refreshHandle(); });
   connect(sketch_, &SketchMode::statusText, this, [this](const QString& t) { statusBar()->showMessage(t); });
   connect(sketch_, &SketchMode::cursorMoved, this, [this](double u, double v) {
     coordLabel_->setText(QString("Sketch  U %1  V %2").arg(fmtLength(u), fmtLength(v)));
@@ -485,7 +497,7 @@ void MainWindow::registerCommands() {
   for (const auto& vw : views) {
     const V3d_TypeOfOrientation o = vw.o;
     c.add({vw.id, vw.text, QString("Look at the model from the %1 and fit it to the window").arg(QString(vw.text).section(' ', 0, 0).toLower()),
-           "View", QKeySequence(vw.key), vw.icon, false, [this, o] { view_->setStandardView(o); }});
+           "View", QKeySequence(vw.key), vw.icon, false, [this, o] { view_->setStandardView(o, true); }});
   }
   CommandDef persp{"view.perspective", "Perspective Projection", "Switch between perspective and orthographic projection", "View",
                    QKeySequence("5"), "view-perspective", true, [this] { view_->setPerspective(!view_->perspective()); }};
@@ -712,6 +724,11 @@ void MainWindow::setSelectionMode(SelectionMode m) {
 }
 
 int MainWindow::recomputeAndRefresh() {
+  view_->beginBatch();
+  struct EndBatch {
+    OcctViewWidget* v;
+    ~EndBatch() { v->endBatch(); }
+  } endBatch{view_};
   if (view_->isReady()) selection_ = scene_->currentSelection(doc_);
   auto rep = doc_.recompute();
   int restored = 0;
@@ -728,6 +745,7 @@ int MainWindow::recomputeAndRefresh() {
   refreshTimeline();
   onViewportSelection();
   if (sketch_ && sketch_->active()) sketch_->redisplay();
+  refreshHandle();
   updateTitle();
   commands_->refreshStates();
   return restored;

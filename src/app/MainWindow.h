@@ -4,6 +4,9 @@
 #include "app/Preferences.h"
 #include "app/UpdateService.h"
 #include "app/SceneSync.h"
+
+#include <Graphic3d_Camera.hxx>
+#include <functional>
 #include "core/Units.h"
 #include "document/Document.h"
 #include "document/Features.h"
@@ -31,6 +34,7 @@ namespace hcad::app {
 
 class CommandPalette;
 class SketchMode;
+class DragHandle;
 class TimelineWidget;
 
 class MainWindow : public QMainWindow {
@@ -100,6 +104,11 @@ public:
   std::string addFaceExtrude(const std::string& bodyId, const std::string& faceRef, const std::string& distance,
                              doc::ExtrudeOperation op, std::string* error = nullptr);
   void setSnapStep(double mm);
+  // Drag arrow for a feature's main length (extrude distance, fillet radius,
+  // chamfer distance). Returns false if the feature has none.
+  bool attachHandle(const std::string& featureId);
+  void detachHandle();
+  DragHandle* dragHandle() { return handle_; }
   std::string addEdgeBlend(doc::EdgeBlendFeature::Kind kind, const std::vector<SelectionRef>& edges, const std::string& size,
                            std::string* error = nullptr);
   void setMarker(int activeCount);
@@ -204,6 +213,12 @@ private:
   QComboBox* snapBox_ = nullptr;
   std::string sketchId_;
   int sketchSavedActive_ = -1;
+  DragHandle* handle_ = nullptr;
+  std::string handleFeature_, handleKey_;
+  std::function<void(const QString&)> handleSync_; // updates the editor's text field
+  bool handleGeometry(const std::string& featureId, gp_Pnt& base, gp_Dir& dir, std::string& key, double& min) const;
+  void refreshHandle();
+  Handle(Graphic3d_Camera) sketchCamera_; // view before the sketch, restored after it
 };
 
 } // namespace hcad::app

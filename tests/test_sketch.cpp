@@ -210,3 +210,15 @@ TEST(SketchOnFace, PressPullJoinAndCut) {
 
   EXPECT_FALSE(kernel::extrudeBodyFace(box.shape, "Box1.Nope", 5, "X").ok());
 }
+
+TEST(Handles, EdgeArrowPointsOutOfTheCorner) {
+  auto box = kernel::makeBox(40, 30, 10, "Box1");
+  gp_Pnt base;
+  gp_Dir dir;
+  ASSERT_EQ(kernel::edgeHandle(box.shape, "Edge(Box1.Left|Box1.Top)", base, dir), "");
+  EXPECT_NEAR(base.Z(), 10, 1e-9);
+  EXPECT_NEAR(base.Y(), 0, 1e-9);
+  EXPECT_NEAR(dir.Z(), std::sqrt(0.5), 1e-9);  // up
+  EXPECT_NEAR(dir.Y(), -std::sqrt(0.5), 1e-9); // and out of the -Y wall
+  EXPECT_NE(kernel::edgeHandle(box.shape, "Edge(Box1.Top|Nope)", base, dir), "");
+}

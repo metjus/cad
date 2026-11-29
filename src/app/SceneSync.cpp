@@ -25,6 +25,8 @@ static Quantity_Color rgb(int r, int g, int b) {
 
 void SceneSync::rebuild(const doc::Document& doc) {
   auto ctx = view_->context();
+  // Rebuild without showing a half-built frame (the model would blink).
+  view_->beginBatch();
   ctx->RemoveAll(false);
   view_->clearHelpers();
   view_->setViewCubeVisible(view_->viewCubeVisible()); // re-add overlays
@@ -101,6 +103,7 @@ void SceneSync::rebuild(const doc::Document& doc) {
     owners_[tri.get()] = m.id;
   }
   view_->redraw();
+  view_->endBatch();
 }
 
 const std::string* SceneSync::featureOf(const Handle(AIS_InteractiveObject)& obj) const {
@@ -159,7 +162,7 @@ int SceneSync::restoreSelection(const doc::Document& doc, const std::vector<Sele
       }
     }
   }
-  ctx->UpdateCurrentViewer();
+  view_->redraw();
   return restored;
 }
 

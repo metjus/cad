@@ -42,6 +42,10 @@ public:
   // Re-evaluates enabled/checked state of every command (cheap; call after
   // document or selection changes).
   void refreshStates();
+  // While locked (a feature editor is open) only commands of the allowed
+  // categories run, e.g. view commands.
+  void setLocked(bool on, QStringList allowedCategories = {});
+  bool locked() const { return locked_; }
 
   // Palette search: ids sorted by match quality, only enabled commands.
   QStringList search(const QString& query) const;
@@ -55,6 +59,9 @@ private:
   QWidget* parent_;
   std::vector<CommandDef> defs_;
   QHash<QString, QAction*> actions_;
+  bool locked_ = false;
+  QStringList allowed_;
+  bool isEnabled(const CommandDef& d) const;
 };
 
 } // namespace hcad::app

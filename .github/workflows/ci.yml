@@ -77,14 +77,14 @@ jobs:
           Add-Content $env:GITHUB_PATH "$pwd\velopack\lib"
           dotnet tool install -g vpk --version $env:VELOPACK_VERSION
           vpk -h | Select-Object -First 5
-      - name: Configure (0.2.1-alpha)
+      - name: Configure (0.2.2-alpha)
         run: |
           $prefix = "$env:MAMBA_ROOT_PREFIX\envs\hcad\Library"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_PREFIX_PATH="$prefix" `
             -DHCAD_RUNTIME_DIRS="$prefix/bin" `
             -DHCAD_WITH_VELOPACK=ON -DVELOPACK_DIR="$pwd/velopack" `
-            "-DHCAD_VERSION_FULL=0.2.1-alpha"
+            "-DHCAD_VERSION_FULL=0.2.2-alpha"
       - name: Build
         run: cmake --build build
       - name: Unit, geometry and UI tests
@@ -105,13 +105,13 @@ jobs:
             if (-not ($local -or $onPath -or $sys)) { Write-Host "MISSING DLL: $d" }
           }
           ctest --test-dir build --output-on-failure --timeout 120 -E ui_smoke
-      - name: Stage and pack 0.2.1-alpha
+      - name: Stage and pack 0.2.2-alpha
         run: |
-          ./packaging/windows/stage.ps1 -BuildDir build -StageDir stage/0.2.1 -Prefix "$env:MAMBA_ROOT_PREFIX\envs\hcad\Library"
-          vpk pack --packId $env:PACK_ID --packVersion "0.2.1-alpha" --packDir stage/0.2.1 --mainExe HybridCAD.exe `
+          ./packaging/windows/stage.ps1 -BuildDir build -StageDir stage/0.2.2 -Prefix "$env:MAMBA_ROOT_PREFIX\envs\hcad\Library"
+          vpk pack --packId $env:PACK_ID --packVersion "0.2.2-alpha" --packDir stage/0.2.2 --mainExe HybridCAD.exe `
             --packTitle HybridCAD --packAuthors "HybridCAD" --channel stable --outputDir releases
-          New-Item -ItemType Directory -Force installer-0.2.1 | Out-Null
-          Copy-Item releases/*Setup.exe installer-0.2.1/
+          New-Item -ItemType Directory -Force installer-0.2.2 | Out-Null
+          Copy-Item releases/*Setup.exe installer-0.2.2/
           Get-ChildItem releases | Format-Table Name, Length
       - name: UI smoke test (software OpenGL via Mesa llvmpipe)
         continue-on-error: true
@@ -121,27 +121,27 @@ jobs:
           $ver = "24.2.7"
           Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/$ver/mesa3d-$ver-release-msvc.7z" -OutFile mesa.7z
           7z x mesa.7z -omesa | Out-Null
-          Copy-Item -Recurse stage/0.2.1 smoke-app
+          Copy-Item -Recurse stage/0.2.2 smoke-app
           Copy-Item mesa/x64/opengl32.dll, mesa/x64/libgallium_wgl.dll, mesa/x64/libglapi.dll smoke-app/ -ErrorAction SilentlyContinue
           $p = Start-Process smoke-app/HybridCAD.exe -ArgumentList "--smoke-test", "$pwd/screenshots-win", "--mesh", "$pwd/tests/data/scan_sphere.obj" -PassThru
           if (-not $p.WaitForExit(300000)) { Stop-Process -Id $p.Id -Force; throw "smoke test timed out" }
           "Smoke test exit code: $($p.ExitCode)"
           exit $p.ExitCode
-      - name: Build, stage and pack 0.2.2-alpha (same code, next version)
+      - name: Build, stage and pack 0.2.3-alpha (same code, next version)
         run: |
-          cmake build "-DHCAD_VERSION_FULL=0.2.2-alpha"
+          cmake build "-DHCAD_VERSION_FULL=0.2.3-alpha"
           cmake --build build
-          ./packaging/windows/stage.ps1 -BuildDir build -StageDir stage/0.2.2 -Prefix "$env:MAMBA_ROOT_PREFIX\envs\hcad\Library"
-          vpk pack --packId $env:PACK_ID --packVersion "0.2.2-alpha" --packDir stage/0.2.2 --mainExe HybridCAD.exe `
+          ./packaging/windows/stage.ps1 -BuildDir build -StageDir stage/0.2.3 -Prefix "$env:MAMBA_ROOT_PREFIX\envs\hcad\Library"
+          vpk pack --packId $env:PACK_ID --packVersion "0.2.3-alpha" --packDir stage/0.2.3 --mainExe HybridCAD.exe `
             --packTitle HybridCAD --packAuthors "HybridCAD" --channel stable --outputDir releases
           Get-ChildItem releases | Format-Table Name, Length
-          if (-not (Get-ChildItem releases/*0.2.2-alpha*-delta.nupkg)) { throw "no delta package was produced" }
-      - name: Install 0.2.1-alpha, update in-app to 0.2.2-alpha, uninstall
-        run: ./packaging/windows/update-roundtrip.ps1 -Setup (Get-ChildItem installer-0.2.1/*Setup.exe).FullName -Feed "$pwd/releases" -PackId $env:PACK_ID -Expected 0.2.2-alpha
+          if (-not (Get-ChildItem releases/*0.2.3-alpha*-delta.nupkg)) { throw "no delta package was produced" }
+      - name: Install 0.2.2-alpha, update in-app to 0.2.3-alpha, uninstall
+        run: ./packaging/windows/update-roundtrip.ps1 -Setup (Get-ChildItem installer-0.2.2/*Setup.exe).FullName -Feed "$pwd/releases" -PackId $env:PACK_ID -Expected 0.2.3-alpha
       - name: Upload installer and release feed
         uses: actions/upload-artifact@v4
         with:
-          name: HybridCAD-0.2.2-alpha-windows-x64-installer
+          name: HybridCAD-0.2.3-alpha-windows-x64-installer
           path: |
             releases/*Setup.exe
             releases/*.nupkg
