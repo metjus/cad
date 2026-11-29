@@ -24,6 +24,10 @@
 #include <gp_Circ.hxx>
 #include <gp_Pln.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_BuilderAlgo.hxx>
+#include <BRepTools_History.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <TopoDS_Shell.hxx>
 #include <BRepGProp.hxx>
 #include <BRepGProp_Face.hxx>
 #include <BRep_Tool.hxx>
@@ -245,61 +249,172 @@ OpResult makeSketchFaces(const gp_Ax3& frame, const std::vector<Profile2D>& prof
   for (const auto& p : profiles) {
     if (auto err = checkProfile(p); !err.empty()) { r.error = err; return r; }
   }
-  for (size_t i = 0; i < profiles.size(); ++i)
-    for (size_t j = i + 1; j < profiles.size(); ++j) {
-      if (profiles[i].name == profiles[j].name) { r.error = "Duplicate profile name " + profiles[i].name; return r; }
-      if (boundariesTouch(profiles[i], profiles[j])) {
-        r.error = "Profiles " + profiles[i].name + " and " + profiles[j].name + " cross or touch";
-        return r;
-      }
-    }
-
-  // Containment: depth = number of profiles a profile lies in. Even depth is
-  // material (outer boundary of a face), odd depth is a hole in the
-  // innermost profile containing it.
   const size_t n = profiles.size();
-  std::vector<int> depth(n, 0), parent(n, -1);
+  for (size_t i = 0; i < n; ++i)
+    for (size_t j = i + 1; j < n; ++j)
+      if (profiles[i].name == profiles[j].name) { r.error = "Duplicate profile name " + profiles[i].name; return r; }
+
+  // Nesting depth: how many profiles fully contain a profile (boundaries
+  // apart). Profiles that touch or cross are on the same level and their
+  // areas join; a profile lying inside another one cuts a hole, a profile
+  // inside that hole is material again, and so on.
+  std::vector<int> depth(n, 0);
   for (size_t i = 0; i < n; ++i) {
     const gp_Pnt2d s = samplePoint(profiles[i]);
     for (size_t j = 0; j < n; ++j)
-      if (i != j && inside(profiles[j], s)) ++depth[i];
-  }
-  for (size_t i = 0; i < n; ++i) {
-    const gp_Pnt2d s = samplePoint(profiles[i]);
-    for (size_t j = 0; j < n; ++j)
-      if (i != j && depth[j] == depth[i] - 1 && inside(profiles[j], s)) parent[i] = int(j);
+      if (i != j && !boundariesTouch(profiles[i], profiles[j]) && inside(profiles[j], s)) ++depth[i];
   }
 
   try {
     const gp_Pln pln(frame);
     NamedShape names;
-    std::vector<BuiltWire> wires;
-    for (const auto& p : profiles) wires.push_back(buildWire(p, frame, names));
+    std::vector<TopoDS_Face> full; // one filled face per profile
+    for (const auto& p : profiles) {
+      BuiltWire w = buildWire(p, frame, names);
+      TopoDS_Wire outer = w.wire;
+      if (!w.ccw) outer.Reverse();
+      BRepBuilderAPI_MakeFace mf(pln, outer, true);
+      if (!mf.IsDone()) { r.error = "Could not build a face from profile " + p.name; return r; }
+      full.push_back(mf.Face());
+    }
 
+    // Split all profile faces against each other: every piece is a region
+    // of the sketch, covered by a known set of profiles.
+    // (A single profile needs no splitting.)
+    BRepAlgoAPI_BuilderAlgo gf;
+    const bool split = n > 1;
+    TopoDS_Shape splitShape = full.front();
+    if (split) {
+      TopTools_ListOfShape args;
+      for (const auto& f : full) args.Append(f);
+      gf.SetArguments(args);
+      gf.SetRunParallel(false);
+      gf.Build();
+      if (!gf.IsDone() || gf.HasErrors()) { r.error = "Could not split the sketch into regions"; return r; }
+      splitShape = gf.Shape();
+    }
+    auto imagesOf = [&](const TopoDS_Shape& s) {
+      TopTools_ListOfShape out;
+      if (!split) { out.Append(s); return out; }
+      const TopTools_ListOfShape& m = gf.Modified(s);
+      if (!m.IsEmpty()) { for (TopTools_ListOfShape::Iterator mi(m); mi.More(); mi.Next()) out.Append(mi.Value()); }
+      else if (!gf.IsDeleted(s)) out.Append(s);
+      return out;
+    };
+    struct Piece {
+      TopoDS_Face face;
+      std::vector<size_t> cover;
+    };
+    std::vector<Piece> pieces;
+    for (TopExp_Explorer ex(splitShape, TopAbs_FACE); ex.More(); ex.Next()) {
+      Piece pc{TopoDS::Face(ex.Current()), {}};
+      bool dup = false;
+      for (const auto& q : pieces) dup = dup || q.face.IsSame(pc.face);
+      if (!dup) pieces.push_back(pc);
+    }
+    for (size_t i = 0; i < n; ++i) {
+      const TopTools_ListOfShape imgs = imagesOf(full[i]);
+      for (TopTools_ListOfShape::Iterator it(imgs); it.More(); it.Next())
+        for (auto& pc : pieces)
+          if (pc.face.IsSame(it.Value())) pc.cover.push_back(i);
+    }
+
+    // Material pieces: the innermost covering profiles are on an even level.
+    std::vector<size_t> material;
+    std::vector<std::vector<size_t>> owners; // innermost profiles per material piece
+    for (size_t k = 0; k < pieces.size(); ++k) {
+      int level = -1;
+      for (size_t i : pieces[k].cover) level = std::max(level, depth[i]);
+      if (level < 0 || level % 2) continue;
+      std::vector<size_t> own;
+      for (size_t i : pieces[k].cover) if (depth[i] == level) own.push_back(i);
+      material.push_back(k);
+      owners.push_back(own);
+    }
+    if (material.empty()) { r.error = "The sketch has no area to use"; return r; }
+
+    // Group material pieces that share an edge into one region.
+    const size_t m = material.size();
+    std::vector<int> group(m, -1);
+    int groups = 0;
+    std::vector<TopTools_IndexedMapOfShape> edgesOf(m);
+    for (size_t k = 0; k < m; ++k) TopExp::MapShapes(pieces[material[k]].face, TopAbs_EDGE, edgesOf[k]);
+    for (size_t k = 0; k < m; ++k) {
+      if (group[k] >= 0) continue;
+      group[k] = groups;
+      std::vector<size_t> stack{k};
+      while (!stack.empty()) {
+        const size_t a = stack.back();
+        stack.pop_back();
+        for (size_t b2 = 0; b2 < m; ++b2) {
+          if (group[b2] >= 0) continue;
+          bool shares = false;
+          for (int e = 1; e <= edgesOf[a].Extent() && !shares; ++e) shares = edgesOf[b2].Contains(edgesOf[a](e));
+          if (shares) { group[b2] = groups; stack.push_back(b2); }
+        }
+      }
+      ++groups;
+    }
+
+    // One face per group (pieces of a group are merged into one face).
     BRep_Builder bb;
     TopoDS_Compound comp;
     bb.MakeCompound(comp);
     std::vector<std::pair<std::string, TopoDS_Face>> faces;
-    for (size_t i = 0; i < n; ++i) {
-      if (depth[i] % 2) continue;
-      TopoDS_Wire outer = wires[i].wire;
-      if (!wires[i].ccw) outer.Reverse();
-      BRepBuilderAPI_MakeFace mf(pln, outer, true);
-      for (size_t j = 0; j < n; ++j) {
-        if (parent[j] != int(i) || depth[j] % 2 == 0) continue;
-        TopoDS_Wire hole = wires[j].wire;
-        if (wires[j].ccw) hole.Reverse();
-        mf.Add(hole);
+    std::vector<Handle(BRepTools_History)> histories;
+    for (int g = 0; g < groups; ++g) {
+      std::vector<size_t> own;
+      TopoDS_Shell shell;
+      bb.MakeShell(shell);
+      int count = 0;
+      for (size_t k = 0; k < m; ++k) {
+        if (group[k] != g) continue;
+        bb.Add(shell, pieces[material[k]].face);
+        ++count;
+        for (size_t i : owners[k]) if (std::find(own.begin(), own.end(), i) == own.end()) own.push_back(i);
       }
-      if (!mf.IsDone()) { r.error = "Could not build a face from profile " + profiles[i].name; return r; }
-      TopoDS_Face f = mf.Face();
-      if (!BRepCheck_Analyzer(f).IsValid()) { r.error = "Profile " + profiles[i].name + " gives an invalid face"; return r; }
-      faces.emplace_back(tag + "." + profiles[i].name, f);
-      bb.Add(comp, f);
+      std::sort(own.begin(), own.end());
+      std::string nm;
+      for (size_t i : own) nm += (nm.empty() ? "" : "+") + profiles[i].name;
+      TopoDS_Face face;
+      if (count == 1) {
+        for (TopExp_Explorer ex(shell, TopAbs_FACE); ex.More(); ex.Next()) face = TopoDS::Face(ex.Current());
+      } else {
+        ShapeUpgrade_UnifySameDomain unify(shell, true, true, false);
+        unify.Build();
+        for (TopExp_Explorer ex(unify.Shape(), TopAbs_FACE); ex.More(); ex.Next()) face = TopoDS::Face(ex.Current());
+        histories.push_back(unify.History());
+      }
+      if (face.IsNull() || !BRepCheck_Analyzer(face).IsValid()) { r.error = "Region " + nm + " gives an invalid face"; return r; }
+      faces.emplace_back(tag + "." + nm, face);
+      bb.Add(comp, face);
     }
     const TopoDS_Shape root = faces.size() == 1 ? TopoDS_Shape(faces.front().second) : TopoDS_Shape(comp);
-    r.shape = rebase(names, root);
-    for (const auto& [nm, f] : faces) r.shape.nameFace(nm, f);
+    NamedShape out(root);
+    // Sketch edge names follow the split (a side cut in two keeps its name
+    // on both parts).
+    TopTools_IndexedMapOfShape finalEdges;
+    TopExp::MapShapes(root, TopAbs_EDGE, finalEdges);
+    for (const auto& [name, edge] : names.namedEdges()) {
+      const TopTools_ListOfShape imgs = imagesOf(edge);
+      for (TopTools_ListOfShape::Iterator it(imgs); it.More(); it.Next()) {
+        TopTools_ListOfShape cur;
+        cur.Append(it.Value());
+        for (const auto& h : histories) {
+          TopTools_ListOfShape next;
+          for (TopTools_ListOfShape::Iterator c(cur); c.More(); c.Next()) {
+            const TopTools_ListOfShape& mod = h->Modified(c.Value());
+            if (!mod.IsEmpty()) { for (TopTools_ListOfShape::Iterator mi(mod); mi.More(); mi.Next()) next.Append(mi.Value()); }
+            else if (!h->IsRemoved(c.Value())) next.Append(c.Value());
+          }
+          cur = next;
+        }
+        for (TopTools_ListOfShape::Iterator c(cur); c.More(); c.Next())
+          if (finalEdges.Contains(c.Value())) out.nameEdge(name, c.Value());
+      }
+    }
+    for (const auto& [nm, f] : faces) out.nameFace(nm, f);
+    r.shape = out;
   } catch (const Standard_Failure& e) {
     r.error = std::string("Kernel exception: ") + e.GetMessageString();
   }

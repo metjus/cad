@@ -339,6 +339,25 @@ TEST(MainWindow, SketchOnFaceAndFaceExtrude) {
   EXPECT_EQ(w.document().features().size(), 4u);
 }
 
+// Owner report: a second rectangle right next to the first gave an error.
+TEST(MainWindow, TouchingRectanglesInOneSketch) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  const std::string sk = w.startSketch(hcad::kernel::SketchPlane::XY);
+  w.commands().trigger("sketch.rectangle");
+  w.sketchMode()->clickAt(0, 0);
+  w.sketchMode()->clickAt(20, 20);
+  w.sketchMode()->clickAt(20, 0);
+  w.sketchMode()->clickAt(40, 10);
+  w.finishSketch();
+  const auto* s = w.document().feature(sk);
+  EXPECT_EQ(s->status, hcad::doc::FeatureStatus::Ok) << s->error;
+  std::string err;
+  const std::string ex = w.addExtrude(sk, "5 mm", hcad::doc::ExtrudeOperation::NewBody, {}, &err);
+  EXPECT_EQ(err, "");
+  EXPECT_EQ(w.document().feature(ex)->result.body.shape().ShapeType(), TopAbs_SOLID);
+}
+
 TEST(MainWindow, UndoRedoAndUnsavedChanges) {
   MainWindow w(Preferences{});
   w.newEmptyProject(false);
