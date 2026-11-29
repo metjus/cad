@@ -25,6 +25,7 @@ add_library(hcad_kernel STATIC
   kernel/Nurbs.cpp
   kernel/ShapeInfo.cpp
   kernel/MeshBridge.cpp
+  kernel/Sketch.cpp
 )
 target_include_directories(hcad_kernel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
 target_link_libraries(hcad_kernel PUBLIC hcad_core hcad_mesh
