@@ -64,6 +64,11 @@ public:
   // Feature whose result a *suppressed* instance of this feature passes on
   // unchanged (empty = nothing).
   virtual std::string passThroughId() const { return inputId_; }
+  // Re-points a body dependency (used when a step is inserted into the
+  // middle of the history and later steps must build on it).
+  virtual void replaceBodyDependency(const std::string& from, const std::string& to) {
+    if (inputId_ == from) inputId_ = to;
+  }
 
   bool suppressed = false;
   FeatureStatus status = FeatureStatus::NotComputed;

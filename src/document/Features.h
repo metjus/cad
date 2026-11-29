@@ -93,6 +93,9 @@ public:
   std::string execute(const FeatureContext& ctx) override;
   std::vector<std::string> dependencies() const override;
   std::string passThroughId() const override;
+  void replaceBodyDependency(const std::string& from, const std::string& to) override {
+    if (targetId == from) targetId = to; // the input is a sketch, never a body
+  }
 
   ExtrudeOperation operation;
   std::string targetId;

@@ -149,3 +149,19 @@ TEST(DocumentIO, BrokenStepsStayAndTurnRed) {
   EXPECT_EQ(rep.failed, 0);
   EXPECT_NEAR(volume(d.feature("Chamfer1")), 80 * 50 * 10 - 80 * 2, 1e-4);
 }
+
+TEST(DocumentIO, InsertedChamferFeedsLaterSteps) {
+  Document d;
+  buildPlate(d);
+  d.setRollbackIndex(1); // after Extrude1, before the cut
+  d.insertFeature(std::make_unique<EdgeBlendFeature>("Fillet1", EdgeBlendFeature::Kind::Fillet, "Extrude1",
+                                                     std::vector<std::string>{"Edge(Extrude1.R1.2|Extrude1.R1.3)"}, "3 mm"));
+  d.redirectLaterSteps("Fillet1", "Extrude1");
+  EXPECT_EQ(static_cast<ExtrudeFeature*>(d.feature("Extrude2"))->targetId, "Fillet1");
+  d.setRollbackIndex(-1);
+  ASSERT_EQ(d.recompute().failed, 0);
+  auto tips = d.tipFeatures();
+  ASSERT_EQ(tips.size(), 1u);
+  EXPECT_EQ(tips[0]->id(), "Chamfer1");
+  EXPECT_TRUE(tips[0]->result.body.resolve("Fillet1.Edge(Extrude1.R1.2|Extrude1.R1.3)"));
+}

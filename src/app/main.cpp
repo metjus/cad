@@ -1,4 +1,5 @@
 #include "app/AppPaths.h"
+#include "app/CrashHandler.h"
 #include "app/Logging.h"
 #include "app/MainWindow.h"
 #include "app/Preferences.h"
@@ -45,6 +46,7 @@ int main(int argc, char** argv) {
   QCommandLineOption updVerify("update-test-verify", "Developer: write version and settings report to <file> and exit.", "file");
   QCommandLineOption scope("settings-scope", "Use a separate settings/data scope (tests).", "name");
   for (auto* o : {&smoke, &mesh, &updTest, &updVerify, &scope}) cli.addOption(*o);
+  cli.addPositionalArgument("project", "HybridCAD project (.hcad) to open.", "[project]");
   cli.process(app);
 
   // Tests run in their own scope so they never touch the user's settings.
@@ -52,6 +54,8 @@ int main(int argc, char** argv) {
   else if (cli.isSet(smoke)) QApplication::setApplicationName("HybridCAD-SmokeTest");
 
   hcad::app::installLogging(hcad::app::AppPaths::logsDir());
+  const QString crashDir = hcad::app::AppPaths::dataDir() + "/crashes";
+  hcad::app::installCrashHandler(crashDir);
   qInfo().noquote() << "HybridCAD" << HCAD_VERSION << "starting on" << QSysInfo::prettyProductName()
                     << "| install dir" << hcad::app::AppPaths::installDir();
 
@@ -63,10 +67,20 @@ int main(int argc, char** argv) {
   hcad::app::MainWindow w(prefs);
   w.show();
   if (cli.isSet(smoke)) {
+    app.setProperty("hcad.noPrompts", true);
     w.openExampleProject();
     hcad::app::runSmokeTest(&w, cli.value(smoke), cli.value(mesh));
   } else {
-    QMetaObject::invokeMethod(&w, [&w] { w.maybeShowWelcome(); }, Qt::QueuedConnection);
+    const QStringList files = cli.positionalArguments();
+    QMetaObject::invokeMethod(&w, [&w, files, crashDir] {
+      hcad::app::reportPreviousCrashes(&w, crashDir);
+      if (!files.isEmpty()) {
+        w.checkRecovery();
+        w.openProjectFile(files.front());
+      } else {
+        w.maybeShowWelcome();
+      }
+    }, Qt::QueuedConnection);
   }
   const int rc = app.exec();
   qInfo() << "Exit code" << rc;

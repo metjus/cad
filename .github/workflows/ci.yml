@@ -24,7 +24,7 @@ jobs:
             cmake ninja-build g++ \
             libocct-modeling-algorithms-dev libocct-modeling-data-dev libocct-foundation-dev \
             libocct-visualization-dev libocct-data-exchange-dev libocct-ocaf-dev \
-            qt6-base-dev libgl-dev libglu1-mesa-dev libgtest-dev libtbb-dev \
+            qt6-base-dev qt6-svg-dev libgl-dev libglu1-mesa-dev libgtest-dev libtbb-dev \
             libfontconfig1-dev libfreetype-dev xvfb xauth libgl1-mesa-dri
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo

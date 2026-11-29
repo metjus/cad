@@ -45,6 +45,11 @@ public:
   bool undo(Document& doc);
   bool redo(Document& doc);
   void clear() { undo_.clear(); redo_.clear(); }
+  // Forgets the last record (the change it announced did not happen).
+  void dropLast() { if (!undo_.empty()) undo_.pop_back(); }
+  // Restores the last record without offering it for redo (a cancelled
+  // operation).
+  bool revertLast(Document& doc);
 
 private:
   size_t limit_;

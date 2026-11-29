@@ -48,6 +48,12 @@ public:
   // Removes every feature after the rollback marker; returns how many.
   int deleteAfterMarker();
   int indexOf(const std::string& id) const;
+  // Number of steps before the rollback marker.
+  int activeCount() const { return rollback_ < 0 ? static_cast<int>(features_.size()) : rollback_ + 1; }
+  // After inserting step `newId` that modifies body `oldId`: later steps that
+  // used `oldId` now build on `newId`, so the inserted step is not left on a
+  // side branch.
+  void redirectLaterSteps(const std::string& newId, const std::string& oldId);
   void clear();
   std::string nextId(const std::string& prefix) const;
 
@@ -63,8 +69,8 @@ public:
   // Re-evaluates parameters and recomputes the history in order.
   RecomputeReport recompute();
 
-  // Features whose result is not consumed by a later feature: the visible
-  // bodies/surfaces of the document.
+  // Features whose result is not consumed by a later (valid) feature: the
+  // visible bodies/surfaces of the document.
   std::vector<const Feature*> tipFeatures() const;
 
   std::vector<MeshReference>& meshes() { return meshes_; }

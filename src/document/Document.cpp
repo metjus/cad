@@ -51,6 +51,13 @@ int Document::indexOf(const std::string& id) const {
   return -1;
 }
 
+void Document::redirectLaterSteps(const std::string& newId, const std::string& oldId) {
+  const int at = indexOf(newId);
+  if (at < 0 || oldId.empty()) return;
+  for (size_t i = static_cast<size_t>(at) + 1; i < features_.size(); ++i)
+    features_[i]->replaceBodyDependency(oldId, newId);
+}
+
 void Document::clear() {
   params_ = ParameterTable();
   features_.clear();
@@ -137,7 +144,8 @@ RecomputeReport Document::recompute() {
 std::vector<const Feature*> Document::tipFeatures() const {
   std::set<std::string> consumed;
   for (const auto& f : features_) {
-    if (f->status == FeatureStatus::RolledBack) continue;
+    // A broken step does not hide its input: the last valid body stays visible.
+    if (f->status == FeatureStatus::RolledBack || f->status == FeatureStatus::Error) continue;
     for (const auto& d : f->dependencies()) consumed.insert(d);
   }
   std::vector<const Feature*> tips;

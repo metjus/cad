@@ -2,6 +2,7 @@
 #include "app/OcctViewWidget.h"
 #include "kernel/MeshBridge.h"
 #include "kernel/Nurbs.h"
+#include "document/Features.h"
 
 #include <AIS_PointCloud.hxx>
 #include <AIS_Triangulation.hxx>
@@ -35,8 +36,15 @@ void SceneSync::rebuild(const doc::Document& doc) {
     if (f->result.body.isNull()) continue;
     Handle(AIS_Shape) ais = new AIS_Shape(f->result.body.shape());
     const bool isSurface = f->result.nurbs.has_value();
+    const bool isSketch = dynamic_cast<const doc::SketchFeature*>(f) != nullptr;
     ais->SetMaterial(Graphic3d_MaterialAspect(Graphic3d_NameOfMaterial_Satin));
-    ais->SetColor(isSurface ? rgb(110, 175, 150) : rgb(178, 182, 190));
+    ais->SetColor(isSurface ? rgb(110, 175, 150) : isSketch ? rgb(90, 150, 230) : rgb(178, 182, 190));
+    if (isSketch) {
+      // Sketch profiles: translucent blue faces with clear outlines.
+      ais->SetTransparency(0.55);
+      ais->Attributes()->SetFaceBoundaryDraw(true);
+      ais->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(rgb(120, 180, 255), Aspect_TOL_SOLID, 2.0));
+    }
     if (isSurface) {
       // Show both sides of an open sheet clearly.
       ais->Attributes()->SetFaceBoundaryDraw(true);

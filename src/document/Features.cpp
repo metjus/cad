@@ -252,7 +252,7 @@ std::vector<kernel::Profile2D> SketchFeature::profiles() const {
 }
 
 std::string SketchFeature::execute(const FeatureContext&) {
-  if (entities_.empty()) return "The sketch has no closed profiles";
+  if (entities_.empty()) return {}; // an empty sketch is fine, it just has no faces yet
   for (const auto& e : entities_)
     if (e.kind == SketchEntity::Kind::Rectangle && (std::abs(value(e.name + ".W")) < 1e-6 || std::abs(value(e.name + ".H")) < 1e-6))
       return "Rectangle " + e.name + " needs a non-zero width and height";

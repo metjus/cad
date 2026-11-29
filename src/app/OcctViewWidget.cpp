@@ -27,6 +27,7 @@
 #include <Xw_Window.hxx>
 #endif
 
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <cmath>
 #include <cstdio>
@@ -279,6 +280,13 @@ void OcctViewWidget::fitAll() {
 void OcctViewWidget::setStandardView(V3d_TypeOfOrientation o) {
   if (view_.IsNull()) return;
   view_->SetProj(o);
+  // SetProj keeps the previous screen rotation, so a top view reached from
+  // an orbited view could come out twisted. Pin the up direction: Y is up
+  // when looking along Z (top/bottom), Z is up for every other view.
+  double dx, dy, dz;
+  view_->Proj(dx, dy, dz);
+  if (std::abs(dz) > 0.999) view_->SetUp(0, dz > 0 ? 1 : -1, 0);
+  else view_->SetUp(0, 0, 1);
   fitAll();
   emit viewOrientationChanged();
 }
@@ -346,8 +354,35 @@ bool OcctViewWidget::dump(const QString& path) {
   return view_->Dump(path.toUtf8().constData());
 }
 
+bool OcctViewWidget::planePoint(const QPoint& px, const gp_Pln& plane, gp_Pnt& out) const {
+  if (view_.IsNull()) return false;
+  double x, y, z, dx, dy, dz;
+  view_->ConvertWithProj(px.x(), px.y(), x, y, z, dx, dy, dz);
+  const gp_Pnt o(x, y, z);
+  const gp_Vec d(dx, dy, dz);
+  const gp_Vec n(plane.Axis().Direction());
+  const double denom = n.Dot(d);
+  if (std::abs(denom) < 1e-9) return false;
+  const double t = n.Dot(gp_Vec(o, plane.Location())) / denom;
+  out = o.Translated(d * t);
+  return true;
+}
+
+void OcctViewWidget::setGridPlane(const gp_Ax3& plane) {
+  if (viewer_.IsNull()) return;
+  viewer_->SetPrivilegedPlane(plane);
+  if (grid_) viewer_->ActivateGrid(Aspect_GT_Rectangular, Aspect_GDM_Lines);
+  redraw();
+}
+
+void OcctViewWidget::keyPressEvent(QKeyEvent* e) {
+  if (tool_ && tool_->toolKey(e->key())) { e->accept(); return; }
+  QWidget::keyPressEvent(e);
+}
+
 void OcctViewWidget::mousePressEvent(QMouseEvent* e) {
   if (view_.IsNull()) return;
+  setFocus(Qt::MouseFocusReason);
   const QPoint p = toPixels(e->position());
   pressPos_ = lastPos_ = p;
   moved_ = false;
@@ -373,6 +408,10 @@ void OcctViewWidget::mouseMoveEvent(QMouseEvent* e) {
   case Drag::Pan: view_->Pan(p.x() - lastPos_.x(), lastPos_.y() - p.y()); break;
   case Drag::Zoom: view_->Zoom(lastPos_.x(), lastPos_.y(), p.x(), p.y()); break;
   case Drag::None:
+    if (tool_) {
+      tool_->toolHover(p, e->modifiers());
+      break;
+    }
     context_->MoveTo(p.x(), p.y(), view_, true);
     {
       double x, y, z;
@@ -390,7 +429,8 @@ void OcctViewWidget::mouseReleaseEvent(QMouseEvent* e) {
   drag_ = Drag::None;
   if (e->button() == Qt::LeftButton && !wasDrag && !moved_) {
     const QPoint p = toPixels(e->position());
-    pickAtPixel(p.x(), p.y(), e->modifiers() & Qt::ShiftModifier);
+    if (tool_) tool_->toolClick(p, e->modifiers());
+    else pickAtPixel(p.x(), p.y(), e->modifiers() & Qt::ShiftModifier);
   }
 }
 

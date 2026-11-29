@@ -3,6 +3,8 @@
 
 #include <AIS_InteractiveContext.hxx>
 #include <AIS_Trihedron.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <AIS_ViewCube.hxx>
 #include <TopAbs_ShapeEnum.hxx>
@@ -16,6 +18,17 @@
 namespace hcad::app {
 
 enum class SelectionMode { Object, Vertex, Edge, Face };
+
+// Interactive tool that takes over left clicks in the viewport (sketching).
+// Navigation (middle/right mouse, wheel) keeps working while it is active.
+class ViewTool {
+public:
+  virtual ~ViewTool() = default;
+  virtual void toolClick(const QPoint& px, Qt::KeyboardModifiers mods) = 0;
+  virtual void toolHover(const QPoint& px, Qt::KeyboardModifiers mods) = 0;
+  // Return true if the key was handled.
+  virtual bool toolKey(int key) = 0;
+};
 const char* toString(SelectionMode m);
 
 // Native OCCT viewport hosted in a Qt widget. Presentation only: it knows
@@ -63,6 +76,16 @@ public:
   QPoint project(double x, double y, double z) const;
   bool dump(const QString& path);
 
+  void setTool(ViewTool* t) { tool_ = t; }
+  ViewTool* tool() const { return tool_; }
+  // Point under a pixel position on a plane; false if the view ray is
+  // parallel to it.
+  bool planePoint(const QPoint& px, const gp_Pln& plane, gp_Pnt& out) const;
+  // Moves the construction grid onto a sketch plane (default: XY).
+  void setGridPlane(const gp_Ax3& plane);
+  // Physical pixels per logical pixel.
+  double pixelRatio() const { return devicePixelRatioF(); }
+
 signals:
   void viewReady();
   void viewOrientationChanged();
@@ -77,6 +100,7 @@ protected:
   void mouseReleaseEvent(QMouseEvent*) override;
   void mouseMoveEvent(QMouseEvent*) override;
   void wheelEvent(QWheelEvent*) override;
+  void keyPressEvent(QKeyEvent*) override;
 
 private:
   void initViewer();
@@ -100,6 +124,7 @@ private:
   enum class Drag { None, Orbit, Pan, Zoom } drag_ = Drag::None;
   QPoint pressPos_, lastPos_;
   bool moved_ = false;
+  ViewTool* tool_ = nullptr;
 };
 
 } // namespace hcad::app

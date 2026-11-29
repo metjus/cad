@@ -305,6 +305,13 @@ bool UndoStack::undo(Document& doc) {
   return restoreSnapshot(doc, s).empty();
 }
 
+bool UndoStack::revertLast(Document& doc) {
+  if (undo_.empty()) return false;
+  DocumentSnapshot s = std::move(undo_.back());
+  undo_.pop_back();
+  return restoreSnapshot(doc, s).empty();
+}
+
 bool UndoStack::redo(Document& doc) {
   if (redo_.empty()) return false;
   DocumentSnapshot s = std::move(redo_.back());

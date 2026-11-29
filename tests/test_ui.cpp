@@ -5,10 +5,14 @@
 #include "app/Icons.h"
 #include "app/MainWindow.h"
 #include "app/Preferences.h"
+#include "app/SketchMode.h"
+#include "app/TimelineWidget.h"
 #include "app/UpdateService.h"
 #include "app/Version.h"
 
 #include <QApplication>
+#include <QDir>
+#include <QFile>
 #include <QMenuBar>
 #include <QSettings>
 #include <QStandardPaths>
@@ -34,7 +38,7 @@ TEST(CommandRegistry, TriggerRespectsEnabledAndEmits) {
   CommandRegistry reg(&host);
   int runs = 0;
   bool enabled = true;
-  CommandDef d{"test.cmd", "Do Thing", "Does a thing", "Test", QKeySequence("Ctrl+Shift+T"), "fit", false, [&] { ++runs; }};
+  CommandDef d{"test.cmd", "Do Thing", "Does a thing", "Test", QKeySequence("Ctrl+Shift+T"), "view-fit", false, [&] { ++runs; }};
   d.enabled = [&] { return enabled; };
   QAction* a = reg.add(d);
   ASSERT_NE(a, nullptr);
@@ -174,7 +178,11 @@ TEST(MainWindow, MenusAndToolbarsAreGeneratedFromCommands) {
     std::function<void(QMenu*)> walk = [&](QMenu* m) {
       for (QAction* a : m->actions()) {
         if (a->isSeparator()) continue;
-        if (a->menu()) { walk(a->menu()); continue; }
+        if (a->menu()) {
+          // Open Recent lists files, not commands.
+          if (a->menu()->objectName() != "recentMenu") walk(a->menu());
+          continue;
+        }
         ASSERT_NE(reg.def(a->objectName()), nullptr) << "menu item without command: " << a->text().toStdString();
         inMenus.insert(a->objectName());
       }
@@ -248,6 +256,146 @@ TEST(MainWindow, MeshesAreOpaqueByDefault) {
   EXPECT_FALSE(w.commands().action("view.meshTransparency")->isChecked());
 }
 
+// Draws a 40 x 20 rectangle on XY with the sketch tool, extrudes it 10 mm.
+static void drawBlock(MainWindow& w) {
+  const std::string sk = w.startSketch(hcad::kernel::SketchPlane::XY);
+  ASSERT_TRUE(w.inSketch());
+  EXPECT_EQ(w.activeSketch(), sk);
+  w.commands().trigger("sketch.rectangle");
+  w.sketchMode()->clickAt(0, 0);
+  w.sketchMode()->clickAt(40, 20);
+  w.finishSketch();
+  EXPECT_FALSE(w.inSketch());
+  auto* s = dynamic_cast<hcad::doc::SketchFeature*>(w.document().feature(sk));
+  ASSERT_NE(s, nullptr);
+  ASSERT_EQ(s->entities().size(), 1u);
+  EXPECT_EQ(s->param("R1.W")->expression, "40 mm");
+  std::string err;
+  const std::string ex = w.addExtrude(sk, "10 mm", hcad::doc::ExtrudeOperation::NewBody, {}, &err);
+  EXPECT_EQ(err, "");
+  EXPECT_EQ(w.document().feature(ex)->status, hcad::doc::FeatureStatus::Ok);
+}
+
+TEST(MainWindow, SketchExtrudeChamferFromTheUi) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  drawBlock(w);
+  std::string err;
+  const std::string ch = w.addEdgeBlend(hcad::doc::EdgeBlendFeature::Kind::Chamfer,
+                                        {{"Extrude1", "Edge(Extrude1.End.R1|Extrude1.R1.1)"}}, "2 mm", &err);
+  EXPECT_EQ(err, "");
+  ASSERT_EQ(ch, "Chamfer1");
+  EXPECT_EQ(w.document().feature(ch)->status, hcad::doc::FeatureStatus::Ok);
+  // Without edges the command explains what to do instead of failing silently.
+  EXPECT_EQ(w.addEdgeBlend(hcad::doc::EdgeBlendFeature::Kind::Fillet, {}, "1 mm", &err), "");
+  EXPECT_NE(err.find("Select one or more edges"), std::string::npos);
+  // Timeline shows every step with an icon and a hover text.
+  auto* tl = w.timeline();
+  ASSERT_EQ(tl->items().size(), 3u);
+  for (const auto& it : tl->items()) EXPECT_FALSE(it.icon.isNull());
+  EXPECT_TRUE(tl->toolTipFor(1).contains("Extrude1"));
+  EXPECT_TRUE(tl->toolTipFor(1).contains("10.00 mm"));
+}
+
+TEST(MainWindow, UndoRedoAndUnsavedChanges) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  EXPECT_FALSE(w.isModified());
+  EXPECT_FALSE(w.commands().action("edit.undo")->isEnabled());
+  drawBlock(w);
+  EXPECT_TRUE(w.isModified());
+  EXPECT_TRUE(w.windowTitle().contains("Untitled"));
+  const size_t steps = w.document().features().size();
+  ASSERT_TRUE(w.commands().trigger("edit.undo")); // removes the extrude
+  EXPECT_EQ(w.document().features().size(), steps - 1);
+  ASSERT_TRUE(w.commands().trigger("edit.redo"));
+  EXPECT_EQ(w.document().features().size(), steps);
+  // Undo is not a timeline step.
+  EXPECT_EQ(w.timeline()->items().size(), steps);
+  while (w.undo()) {}
+  EXPECT_TRUE(w.document().features().empty());
+  EXPECT_FALSE(w.isModified());
+}
+
+TEST(MainWindow, SaveOpenAndRecentFiles) {
+  const QString path = QDir::temp().filePath("hcad_ui_roundtrip.hcad");
+  QFile::remove(path);
+  {
+    MainWindow w(Preferences{});
+    w.newEmptyProject(false);
+    drawBlock(w);
+    ASSERT_TRUE(w.saveProjectTo(path));
+    EXPECT_FALSE(w.isModified());
+    EXPECT_TRUE(w.windowTitle().contains("hcad_ui_roundtrip.hcad"));
+    EXPECT_EQ(w.recentFiles().value(0), QFileInfo(path).absoluteFilePath());
+    w.document().parameters().add("X", "1 mm");
+    EXPECT_TRUE(w.isModified());
+  }
+  MainWindow w(Preferences{});
+  ASSERT_TRUE(w.openProjectFile(path));
+  EXPECT_FALSE(w.isModified());
+  EXPECT_EQ(w.projectPath(), QFileInfo(path).absoluteFilePath());
+  ASSERT_NE(w.document().feature("Extrude1"), nullptr);
+  EXPECT_EQ(w.document().feature("Extrude1")->status, hcad::doc::FeatureStatus::Ok);
+  EXPECT_FALSE(w.openProjectFile(path + ".missing"));
+  QFile::remove(path);
+}
+
+TEST(MainWindow, TimelineMarkerAndDeletingSteps) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  drawBlock(w);
+  w.setMarker(1); // only the sketch is computed
+  EXPECT_EQ(w.document().rollbackIndex(), 0);
+  EXPECT_EQ(w.timeline()->activeCount(), 1);
+  EXPECT_EQ(w.document().feature("Extrude1")->status, hcad::doc::FeatureStatus::RolledBack);
+  EXPECT_EQ(w.deleteStepsAfterMarker(false), 1);
+  EXPECT_EQ(w.document().features().size(), 1u);
+  ASSERT_TRUE(w.undo());
+  EXPECT_EQ(w.document().features().size(), 2u);
+  // Deleting a step that others use keeps them, marked as errors.
+  w.setMarker(2);
+  ASSERT_TRUE(w.deleteFeature("Sketch1"));
+  ASSERT_NE(w.document().feature("Extrude1"), nullptr);
+  EXPECT_EQ(w.document().feature("Extrude1")->status, hcad::doc::FeatureStatus::Error);
+  EXPECT_EQ(w.timeline()->items().front().status, hcad::doc::FeatureStatus::Error);
+}
+
+TEST(MainWindow, EditingAnOldSketchUpdatesLaterSteps) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  drawBlock(w);
+  w.editSketch("Sketch1");
+  EXPECT_EQ(w.document().rollbackIndex(), 0); // model shown as it was at the sketch
+  w.commands().trigger("sketch.circle");
+  w.sketchMode()->clickAt(20, 10);
+  w.sketchMode()->clickAt(24, 10); // 8 mm hole
+  w.finishSketch();
+  EXPECT_EQ(w.document().rollbackIndex(), -1); // marker back at the end
+  auto* ex = w.document().feature("Extrude1");
+  ASSERT_EQ(ex->status, hcad::doc::FeatureStatus::Ok);
+  EXPECT_TRUE(ex->result.body.resolve("Extrude1.C1.1")); // the hole wall exists now
+}
+
+TEST(MainWindow, RecoversAutosaveOfACrashedSession) {
+  MainWindow a(Preferences{});
+  a.newEmptyProject(false);
+  drawBlock(a);
+  a.autosaveNow();
+  ASSERT_TRUE(QFile::exists(a.autosavePath()));
+  // Simulate a crash: copy the backup under another session id without a lock.
+  const QString orphan = QFileInfo(a.autosavePath()).absolutePath() + "/crashed-session.hcad";
+  QFile::remove(orphan);
+  ASSERT_TRUE(QFile::copy(a.autosavePath(), orphan));
+  MainWindow b(Preferences{});
+  EXPECT_TRUE(b.checkRecovery(false));
+  EXPECT_NE(b.document().feature("Extrude1"), nullptr);
+  EXPECT_TRUE(b.isModified()); // recovered work is not saved yet
+  EXPECT_FALSE(QFile::exists(orphan));
+  // A running session's backup is never taken over.
+  EXPECT_TRUE(QFile::exists(a.autosavePath()));
+}
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
   // Never block a CI run on an error dialog (crash, abort, missing plugin).
@@ -262,6 +410,7 @@ int main(int argc, char** argv) {
   // (On Windows the native platform plugin works without showing windows.)
   QStandardPaths::setTestModeEnabled(true);
   QApplication app(argc, argv);
+  app.setProperty("hcad.noPrompts", true); // never block on a question box
   QApplication::setOrganizationName("HybridCAD");
   QApplication::setApplicationName("HybridCAD-UnitTest");
   QSettings().clear();

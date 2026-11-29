@@ -6,6 +6,8 @@
 #include "app/SceneSync.h"
 #include "core/Units.h"
 #include "document/Document.h"
+#include "document/Features.h"
+#include "document/Serialization.h"
 
 #include <QMainWindow>
 #include <memory>
@@ -20,10 +22,15 @@ class QPlainTextEdit;
 class QCheckBox;
 class QDockWidget;
 class QToolButton;
+class QLockFile;
+class QMenu;
+class QToolBar;
 
 namespace hcad::app {
 
 class CommandPalette;
+class SketchMode;
+class TimelineWidget;
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
@@ -53,6 +60,49 @@ public:
   bool importMeshFile(const QString& path, double unitToMm = 1.0);
   void setSelectionMode(SelectionMode m);
   QString selectionText() const;
+  const std::vector<SelectionRef>& selection() const { return selection_; }
+
+  // ---- Project files
+  bool openProjectFile(const QString& path); // no unsaved-changes prompt
+  bool saveProjectTo(const QString& path);
+  bool save();
+  bool saveAs();
+  bool isModified() const;
+  QString projectPath() const { return filePath_; }
+  QStringList recentFiles() const;
+  // Offers autosaved work of a session that did not end normally. Returns
+  // true if something was recovered.
+  bool checkRecovery(bool ask = true);
+  void autosaveNow();
+  QString autosavePath() const;
+
+  // ---- Undo / redo (whole-document snapshots; not timeline steps)
+  // Call before every change to the document.
+  void beginChange(const QString& label);
+  bool undo();
+  bool redo();
+  doc::UndoStack& undoStack() { return undo_; }
+
+  // ---- Modelling (used by commands, dialogs and tests)
+  std::string startSketch(kernel::SketchPlane plane, const std::string& offset = "0 mm");
+  void editSketch(const std::string& id);
+  void finishSketch();
+  bool inSketch() const;
+  std::string activeSketch() const { return sketchId_; }
+  SketchMode* sketchMode() { return sketch_; }
+  // Returns the new feature id, or empty with `error` set.
+  std::string addExtrude(const std::string& sketchId, const std::string& distance, doc::ExtrudeOperation op,
+                         const std::string& targetId, std::string* error = nullptr);
+  std::string addEdgeBlend(doc::EdgeBlendFeature::Kind kind, const std::vector<SelectionRef>& edges, const std::string& size,
+                           std::string* error = nullptr);
+  void setMarker(int activeCount);
+  bool deleteFeature(const std::string& id);
+  int deleteStepsAfterMarker(bool confirm);
+  void setSuppressed(const std::string& id, bool on);
+  TimelineWidget* timeline() { return timeline_; }
+
+protected:
+  void closeEvent(QCloseEvent* e) override;
 
 private:
   void buildUi();
@@ -75,6 +125,25 @@ private:
   void onParameterEdited(int row, int column);
   void importMeshDialog();
   QString fmtLength(double mm) const;
+
+  bool maybeSave();
+  void openDialog();
+  void markSaved();
+  void updateTitle();
+  void addRecent(const QString& path);
+  void rebuildRecentMenu();
+  void removeAutosave();
+  void resetProjectState();
+  void refreshTimeline();
+  void showFeatureMenu(const std::string& id, const QPoint& globalPos);
+  void newSketchDialog();
+  void extrudeDialog();
+  void edgeBlendDialog(doc::EdgeBlendFeature::Kind kind);
+  // Shows a small modal editor for a just-inserted feature with live
+  // preview. Cancel reverts the insertion.
+  bool runFeatureEditor(const QString& title, const std::string& featureId, QWidget* extra = nullptr);
+  std::string sketchForExtrude() const;
+  std::string insertFeature(std::unique_ptr<doc::Feature> f, const QString& label);
 
   Preferences prefs_;
   CommandRegistry* commands_ = nullptr;
@@ -108,6 +177,22 @@ private:
   QLabel* coordLabel_ = nullptr;
   QLabel* unitLabel_ = nullptr;
   QLabel* recomputeLabel_ = nullptr;
+
+  QString filePath_;
+  std::string savedState_;
+  std::string autosavedState_;
+  doc::UndoStack undo_;
+  QTimer* autosaveTimer_ = nullptr;
+  QString sessionId_;
+  std::unique_ptr<QLockFile> sessionLock_;
+  QMenu* recentMenu_ = nullptr;
+
+  TimelineWidget* timeline_ = nullptr;
+  QDockWidget* timelineDock_ = nullptr;
+  SketchMode* sketch_ = nullptr;
+  QToolBar* sketchBar_ = nullptr;
+  std::string sketchId_;
+  int sketchSavedActive_ = -1;
 };
 
 } // namespace hcad::app
