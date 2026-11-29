@@ -129,6 +129,7 @@ if(HCAD_BUILD_APP)
         POST_EXCLUDE_REGEXES ".*[Ss]ystem32/.*\\.dll"
         DIRECTORIES ${_dirs}
       RUNTIME DESTINATION .)
+    install(FILES ${PROJECT_SOURCE_DIR}/third_party/nlohmann/LICENSE.MIT DESTINATION licenses RENAME nlohmann-json.txt)
   else()
     install(TARGETS hcad_app RUNTIME DESTINATION bin)
   endif()

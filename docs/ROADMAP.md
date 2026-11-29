@@ -40,7 +40,7 @@ known limitations, screenshots, build/installation instructions, version.
 
 Not in Phase 1: modelling tools beyond the demo, file save/open (Phase 2).
 
-## Phase 2 plan (approved 2026-11-29)
+## Phase 2 plan (approved 2026-11-29) - implemented in 0.2.0-alpha, see PHASE2_REPORT.md
 
 Fixes from owner testing of 0.1.x:
 - View cube and axis indicator must stay square-on in perspective too.

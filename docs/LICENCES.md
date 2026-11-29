@@ -13,13 +13,13 @@ re-checked against the exact versions pinned in vcpkg before each release.
 | Component | Used for | Licence | Conditions that affect us | Status |
 |---|---|---|---|---|
 | Open CASCADE Technology | Geometry kernel, visualization, STEP/IGES | LGPL-2.1 + OCCT exception | Dynamic linking; ship licence; provide source of any OCCT modifications; user must be able to replace the DLLs | **In use (PoC)** |
-| Qt 6 (Core, Gui, Widgets, OpenGL) | UI | LGPL-3.0 | Dynamic linking; no static linking; user must be able to replace Qt DLLs (satisfied by per-user install in a writable folder); ship licence + source offer; no tivoization (n/a on Windows) | **In use (PoC)** |
+| Qt 6 (Core, Gui, Widgets, OpenGL, Svg) | UI | LGPL-3.0 | Dynamic linking; no static linking; user must be able to replace Qt DLLs (satisfied by per-user install in a writable folder); ship licence + source offer; no tivoization (n/a on Windows) | **In use (PoC)** |
 | oneTBB | OCCT parallelism | Apache-2.0 | Ship licence/NOTICE | In use via OCCT |
 | FreeType | OCCT text rendering | FreeType License (FTL) or GPLv2 — we use FTL | Attribution in docs/about | In use via OCCT |
 | Velopack | Installer/updater | MIT | Ship licence | Planned (Phase 1) |
 | Eigen | Linear algebra (solver, fitting) | MPL-2.0 | File-level copyleft only if Eigen files are modified | Planned (Phase 3/6) |
 | PlaneGCS | Sketch solver | LGPL-2.1+ | Build as a separate DLL; publish modifications | Proposed (Phase 3) |
-| nlohmann/json | Native format | MIT | Ship licence | Planned (Phase 2) |
+| nlohmann/json 3.11.3 | Native format (.hcad) | MIT | Ship licence (installed as `licenses/nlohmann-json.txt`) | **In use** (vendored header, `third_party/nlohmann`) |
 | miniz or zlib/minizip | ZIP container | MIT / zlib | Ship licence | Planned (Phase 2) |
 | lib3mf | 3MF import/export | BSD-2-Clause | Ship licence | Planned (Phase 9) |
 | spdlog / fmt | Logging | MIT | Ship licence | Planned (Phase 1) |
