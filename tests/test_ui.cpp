@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QMenuBar>
 #include <QSettings>
 #include <QStandardPaths>
@@ -356,6 +357,32 @@ TEST(MainWindow, TouchingRectanglesInOneSketch) {
   const std::string ex = w.addExtrude(sk, "5 mm", hcad::doc::ExtrudeOperation::NewBody, {}, &err);
   EXPECT_EQ(err, "");
   EXPECT_EQ(w.document().feature(ex)->result.body.shape().ShapeType(), TopAbs_SOLID);
+}
+
+TEST(MainWindow, ExportsBodiesAsStlAndStep) {
+  MainWindow w(Preferences{});
+  w.newEmptyProject(false);
+  EXPECT_TRUE(w.exportBodyIds().empty());
+  EXPECT_FALSE(w.commands().action("file.exportStl")->isEnabled());
+  w.openExampleProject();
+  w.commands().refreshStates();
+  const auto ids = w.exportBodyIds();
+  ASSERT_FALSE(ids.empty());
+  for (const auto& id : ids) EXPECT_EQ(dynamic_cast<const hcad::doc::SketchFeature*>(w.document().feature(id)), nullptr);
+  EXPECT_TRUE(w.commands().action("file.exportStl")->isEnabled());
+  EXPECT_TRUE(w.commands().action("file.exportStep")->isEnabled());
+  const QString dir = QDir::temp().filePath("hcad_ui_export");
+  QDir().mkpath(dir);
+  int low = 0, high = 0;
+  EXPECT_EQ(w.exportFile(dir + "/low.stl", MainWindow::ExportFormat::Stl, 0, false, &low), "");
+  EXPECT_EQ(w.exportFile(dir + "/high.stl", MainWindow::ExportFormat::Stl, 2, false, &high), "");
+  EXPECT_GT(high, low);
+  EXPECT_EQ(QFileInfo(dir + "/high.stl").size(), 84 + 50 * qint64(high));
+  EXPECT_EQ(w.exportFile(dir + "/part.step", MainWindow::ExportFormat::Step), "");
+  QFile step(dir + "/part.step");
+  ASSERT_TRUE(step.open(QIODevice::ReadOnly));
+  EXPECT_TRUE(step.read(64).startsWith("ISO-10303-21"));
+  QDir(dir).removeRecursively();
 }
 
 TEST(MainWindow, UndoRedoAndUnsavedChanges) {

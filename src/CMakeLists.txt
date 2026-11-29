@@ -26,10 +26,17 @@ add_library(hcad_kernel STATIC
   kernel/ShapeInfo.cpp
   kernel/MeshBridge.cpp
   kernel/Sketch.cpp
+  kernel/Export.cpp
 )
+# Data exchange toolkits were renamed in OCCT 7.8 (TKDE*).
+if(OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.8)
+  set(HCAD_OCCT_EXCHANGE TKDESTEP TKDESTL TKXSBase)
+else()
+  set(HCAD_OCCT_EXCHANGE TKSTEP TKSTEPBase TKSTEPAttr TKSTEP209 TKSTL TKXSBase)
+endif()
 target_include_directories(hcad_kernel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
 target_link_libraries(hcad_kernel PUBLIC hcad_core hcad_mesh
-  TKernel TKMath TKG3d TKG2d TKBRep TKTopAlgo TKGeomBase TKGeomAlgo TKPrim TKFillet TKBO TKShHealing TKMesh)
+  TKernel TKMath TKG3d TKG2d TKBRep TKTopAlgo TKGeomBase TKGeomAlgo TKPrim TKFillet TKBO TKShHealing TKMesh ${HCAD_OCCT_EXCHANGE})
 
 add_library(hcad_document STATIC
   document/ParameterTable.cpp
@@ -56,6 +63,7 @@ if(HCAD_BUILD_APP)
     app/Logging.cpp app/Logging.h
     app/MainWindow.cpp app/MainWindow.h
     app/MainWindowProject.cpp
+    app/MainWindowExport.cpp
     app/CrashHandler.cpp app/CrashHandler.h
     app/SketchMode.cpp app/SketchMode.h
     app/DragHandle.cpp app/DragHandle.h

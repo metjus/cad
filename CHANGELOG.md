@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.4-alpha — unreleased
+
+First Phase 3 (alpha) step.
+
+- Sketch shapes that touch or overlap now work: the sketch is split into
+  regions, and regions that share an edge become one face. Nested shapes
+  still make holes.
+- File > Export STL… writes the selected bodies (or all bodies when nothing
+  is selected) for 3D printing, with Low / Medium / High quality and binary
+  or ASCII output. The last choice is remembered.
+- File > Export STEP… writes exact B-Rep geometry (AP214, millimetres) for
+  other CAD applications.
+- Sketches and mesh references are never exported.
+
 ## 0.2.3-alpha — unreleased
 
 Smoother interaction, after the owner's test of 0.2.2.

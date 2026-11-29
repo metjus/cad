@@ -73,6 +73,16 @@ public:
   bool save();
   bool saveAs();
   bool isModified() const;
+
+  // ---- Export (exact CAD bodies only; mesh references are never exported)
+  enum class ExportFormat { Stl, Step };
+  // Bodies that an export writes: the selected bodies, or every body when
+  // nothing is selected. Sketches and mesh references are left out.
+  std::vector<std::string> exportBodyIds() const;
+  // Returns error text, empty on success. `triangles` gets the STL count.
+  QString exportFile(const QString& path, ExportFormat format, int stlQuality = 1, bool ascii = false,
+                     int* triangles = nullptr);
+  void exportDialog(ExportFormat format);
   QString projectPath() const { return filePath_; }
   QStringList recentFiles() const;
   // Offers autosaved work of a session that did not end normally. Returns

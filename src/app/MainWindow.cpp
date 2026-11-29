@@ -398,6 +398,14 @@ void MainWindow::registerCommands() {
          QKeySequence("Ctrl+E"), "file-example", false, [this] { openExampleProject(); }});
   c.add({"file.importMesh", "Import Mesh Reference…", "Import an STL or OBJ scan as reference data (kept separate from CAD geometry)", "File",
          QKeySequence("Ctrl+I"), "file-import-mesh", false, [this] { importMeshDialog(); }});
+  CommandDef exStl{"file.exportStl", "Export STL…", "Write the selected bodies (or all bodies) as an STL mesh for 3D printing", "File",
+                   QKeySequence("Ctrl+Shift+E"), "file-export", false, [this] { exportDialog(ExportFormat::Stl); }};
+  exStl.enabled = [this] { return !inSketch() && !exportBodyIds().empty(); };
+  c.add(std::move(exStl));
+  CommandDef exStep{"file.exportStep", "Export STEP…", "Write the selected bodies (or all bodies) as exact STEP geometry for other CAD apps",
+                    "File", QKeySequence(), "file-export", false, [this] { exportDialog(ExportFormat::Step); }};
+  exStep.enabled = [this] { return !inSketch() && !exportBodyIds().empty(); };
+  c.add(std::move(exStep));
   c.add({"file.preferences", "Preferences…", "Navigation style, units, updates and data locations", "File",
          QKeySequence("Ctrl+,"), "file-preferences", false, [this] { showPreferences(); }});
   c.add({"file.quit", "Quit", "Close HybridCAD (asks about unsaved changes)", "File", QKeySequence::Quit, "file-quit", false, [this] { close(); }});
@@ -572,7 +580,7 @@ void MainWindow::buildMenus() {
   addAll(file, {"file.new", "file.open"});
   recentMenu_ = file->addMenu("Open Recent");
   recentMenu_->setObjectName("recentMenu");
-  addAll(file, {"file.save", "file.saveAs", "", "file.openExample", "", "file.importMesh", "", "file.preferences", "", "file.quit"});
+  addAll(file, {"file.save", "file.saveAs", "", "file.openExample", "", "file.importMesh", "file.exportStl", "file.exportStep", "", "file.preferences", "", "file.quit"});
   rebuildRecentMenu();
   addAll(menuBar()->addMenu("&Edit"), {"edit.undo", "edit.redo", "", "edit.deleteStep", "edit.suppress", "", "edit.rollToEnd",
                                        "edit.deleteAfterMarker"});
