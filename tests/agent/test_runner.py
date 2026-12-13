@@ -29,7 +29,7 @@ FAKE = CLAUDE_FIXTURES / "fake_claude.py"
 
 def test_parser_maps_a_model_run():
     events = []
-    for line in (CLAUDE_FIXTURES / "model_run.jsonl").read_text().splitlines():
+    for line in (CLAUDE_FIXTURES / "model_run.jsonl").read_text(encoding="utf-8").splitlines():
         events += parse_line(line)
     kinds = [type(e).__name__ for e in events]
     assert kinds == [
@@ -57,7 +57,7 @@ def test_parser_ignores_garbage():
 
 
 def test_parser_error_result():
-    line = (CLAUDE_FIXTURES / "max_turns.jsonl").read_text().splitlines()[1]
+    line = (CLAUDE_FIXTURES / "max_turns.jsonl").read_text(encoding="utf-8").splitlines()[1]
     (event,) = parse_line(line)
     assert isinstance(event, Finished)
     assert not event.ok and event.subtype == "error_max_turns"
@@ -79,7 +79,7 @@ def _runner(version_out="2.1.340 (Claude Code)", auth=None, auth_code=0):
 @pytest.fixture
 def exe(tmp_path):
     f = tmp_path / "claude.exe"
-    f.write_text("")
+    f.write_text("", encoding="utf-8")
     return str(f)
 
 
@@ -144,16 +144,16 @@ def test_run_streams_events_and_returns_result(tmp_path, monkeypatch):
     result = run.wait(timeout=30)
     assert result.ok and "7 dimensions verified" in result.message
     assert any(isinstance(e, AssistantText) for e in events)
-    seen = json.loads(record.read_text())
+    seen = json.loads(record.read_text(encoding="utf-8"))
     assert seen["stdin"] == "Model the part."
     assert not seen["has_api_key"]
     assert seen["argv"][seen["argv"].index("--session-id") + 1] == "sess-1"
-    mcp = json.loads((project.root / ".drawcad" / "mcp.json").read_text())
+    mcp = json.loads((project.root / ".drawcad" / "mcp.json").read_text(encoding="utf-8"))
     assert mcp["mcpServers"]["drawcad"]["args"][-3] == "model"
-    system = (project.root / ".drawcad" / "system-model.md").read_text()
+    system = (project.root / ".drawcad" / "system-model.md").read_text(encoding="utf-8")
     assert system.startswith("# DrawCAD") and "# Phase: model" in system
     logs = list((project.root / "logs").glob("agent-*-model.jsonl"))
-    assert len(logs) == 1 and len(logs[0].read_text().splitlines()) == 9
+    assert len(logs) == 1 and len(logs[0].read_text(encoding="utf-8").splitlines()) == 9
 
 
 def test_run_aborts_when_tools_are_missing(tmp_path, monkeypatch):
@@ -183,7 +183,7 @@ def test_every_phase_has_a_prompt_and_skills_have_frontmatter():
     from drawcad.agent_tools.tools import PHASES
 
     for phase in PHASES:
-        assert (PROMPTS_DIR / f"{phase}.md").read_text().startswith("# Phase:")
+        assert (PROMPTS_DIR / f"{phase}.md").read_text(encoding="utf-8").startswith("# Phase:")
     skills = sorted(
         p.parent.name for p in (KNOWLEDGE_DIR / ".claude" / "skills").glob("*/SKILL.md")
     )
@@ -194,7 +194,9 @@ def test_every_phase_has_a_prompt_and_skills_have_frontmatter():
         "reading-drawings",
     ]
     for name in skills:
-        text = (KNOWLEDGE_DIR / ".claude" / "skills" / name / "SKILL.md").read_text()
+        text = (KNOWLEDGE_DIR / ".claude" / "skills" / name / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
         assert text.startswith(f"---\nname: {name}\ndescription: ")
 
 

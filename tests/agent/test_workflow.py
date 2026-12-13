@@ -16,7 +16,7 @@ FIXTURES = Path(__file__).parents[1] / "fixtures" / "bracket"
 
 
 def missing_analysis() -> dict:
-    data = json.loads((FIXTURES / "analysis.json").read_text())
+    data = json.loads((FIXTURES / "analysis.json").read_text(encoding="utf-8"))
     data["dimensions"][5].update(value=None, source="missing", confidence=None, reasoning=None)
     data["issues"][0].update(estimate=None, resolution=None)
     return data
@@ -112,7 +112,7 @@ class Recorder:
 
 
 def test_full_flow_with_estimate(project):
-    good = (FIXTURES / "model.py").read_text()
+    good = (FIXTURES / "model.py").read_text(encoding="utf-8")
     claude = ScriptedClaude([good])
     rec = Recorder()
     wf = Workflow(project, claude, rec)
@@ -152,7 +152,7 @@ def test_full_flow_with_estimate(project):
 
 
 def test_failed_verification_triggers_repair(project):
-    good = (FIXTURES / "model.py").read_text()
+    good = (FIXTURES / "model.py").read_text(encoding="utf-8")
     wrong = good.replace("(HOLE_X, WIDTH / 2, THICKNESS)", "(HOLE_X + 0.5, WIDTH / 2, THICKNESS)")
     claude = ScriptedClaude([wrong, good])
     rec = Recorder()

@@ -70,6 +70,8 @@ def write_mcp_config(project_dir: Path, phase: str, settings: ClaudeSettings) ->
                 "command": settings.python,
                 "args": [
                     "-I",
+                    "-X",
+                    "utf8",
                     "-m",
                     "drawcad.agent_tools",
                     "--project",

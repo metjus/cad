@@ -48,6 +48,8 @@ def build_command(req: BuildRequest, python: str | None = None) -> list[str]:
     cmd = [
         python or sys.executable,
         "-I",
+        "-X",
+        "utf8",
         "-m",
         "drawcad.cad.worker",
         "--model",
@@ -87,6 +89,8 @@ def run_build(req: BuildRequest, python: str | None = None) -> BuildResult:
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=req.timeout_s,
             creationflags=creationflags,
             cwd=req.model.parent,

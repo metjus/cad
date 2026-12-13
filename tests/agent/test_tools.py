@@ -124,7 +124,7 @@ def test_restore_version_creates_a_new_version(project, analysis, model_source):
     tools.edit_model("HOLE_D = 6.6", "HOLE_D = 7.0", "v3")
     restored = restore_version(project, 2)
     assert restored.number == 4
-    assert "HOLE_D = 6.6" in project.model_file.read_text()
+    assert "HOLE_D = 6.6" in project.model_file.read_text(encoding="utf-8")
     assert [v.number for v in list_versions(project)] == [1, 2, 3, 4]
 
 

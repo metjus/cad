@@ -33,7 +33,7 @@ def test_bracket_builds_verifies_and_exports(project):
     assert result.ok, result.data.get("verify_summary") or result.error
     assert result.data["verify_summary"].startswith("PASS: 7/7")
     assert step.stat().st_size > 0 and stl.stat().st_size > 0
-    faces = json.loads((project / "out" / "faces.json").read_text())
+    faces = json.loads((project / "out" / "faces.json").read_text(encoding="utf-8"))
     cylinders = [f for f in faces if f["type"] == "cylinder"]
     assert len(cylinders) == 2 and all(f["feature"] == "F2" for f in cylinders)
     assert all(f["radius"] == pytest.approx(3.3) for f in cylinders)
@@ -49,17 +49,21 @@ def test_parameter_override_is_caught_by_verification(project):
 
 
 def test_missing_check_fails_verification(project):
-    src = (project / "model.py").read_text()
+    src = (project / "model.py").read_text(encoding="utf-8")
     src = src.replace('    check.bbox("D2", axis="Y"),\n', "")
-    (project / "model.py").write_text(src)
+    (project / "model.py").write_text(src, encoding="utf-8")
     result = _build(project)
     assert not result.ok
     assert "D2 (width): no_check" in result.data["verify_summary"]
 
 
 def test_error_in_model_is_reported_with_model_traceback(project):
-    src = (project / "model.py").read_text().replace("Hole(HOLE_D / 2)", "Hole(HOLE_D / 0)")
-    (project / "model.py").write_text(src)
+    src = (
+        (project / "model.py")
+        .read_text(encoding="utf-8")
+        .replace("Hole(HOLE_D / 2)", "Hole(HOLE_D / 0)")
+    )
+    (project / "model.py").write_text(src, encoding="utf-8")
     result = _build(project)
     assert not result.ok and not result.timed_out
     assert result.data["stage"] == "build"
@@ -71,10 +75,10 @@ def test_error_in_model_is_reported_with_model_traceback(project):
 def test_time_limit_kills_the_worker(project):
     src = (
         (project / "model.py")
-        .read_text()
+        .read_text(encoding="utf-8")
         .replace("def build() -> Part:\n", "def build() -> Part:\n    while True:\n        pass\n")
     )
-    (project / "model.py").write_text(src)
+    (project / "model.py").write_text(src, encoding="utf-8")
     result = _build(project, timeout_s=5)
     assert result.timed_out and not result.ok
 

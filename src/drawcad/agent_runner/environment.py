@@ -47,6 +47,8 @@ def _default_runner(cmd: list[str]) -> subprocess.CompletedProcess:
         cmd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
         creationflags=flags,
         env=clean_environment(),

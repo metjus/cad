@@ -25,7 +25,7 @@ async def _session_call(project_dir, phase, calls):
 
 def test_server_lists_phase_tools_and_reports_errors(tmp_path, bracket_dir):
     project = Project.create(tmp_path, "srv", inputs=[])
-    analysis = json.loads((bracket_dir / "analysis.json").read_text())
+    analysis = json.loads((bracket_dir / "analysis.json").read_text(encoding="utf-8"))
     names, results = anyio.run(
         _session_call,
         project.root,

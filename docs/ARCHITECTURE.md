@@ -420,15 +420,16 @@ Pravidlá:
 
 ```python
 """Držiak motora DM-001 rev. B – vygenerované DrawCAD."""
+
 from build123d import *
 from drawcad_kit import check, feature
 
 # === PARAMETERS (mm) ===
-LENGTH = 120.0          # [D1] celková dĺžka
-WIDTH = 40.0            # [D2] šírka
-WALL = 8.0              # [D3] hrúbka steny
-HOLE_D = 6.6            # [D4] priemer montážneho otvoru
-SLOT_DEPTH = 4.0        # [D12] hĺbka drážky B (odhad)
+LENGTH = 120.0  # [D1] celková dĺžka
+WIDTH = 40.0  # [D2] šírka
+WALL = 8.0  # [D3] hrúbka steny
+HOLE_D = 6.6  # [D4] priemer montážneho otvoru
+SLOT_DEPTH = 4.0  # [D12] hĺbka drážky B (odhad)
 # === END PARAMETERS ===
 
 # odvodené hodnoty (nie sú v tabuľke)
@@ -438,9 +439,9 @@ HOLE_PITCH = LENGTH - 2 * 15.0
 def build() -> Part:
     with BuildPart() as p:
         with feature("F1"):
-            ...                       # základné teleso
+            ...  # základné teleso
         with feature("F2"):
-            ...                       # otvory
+            ...  # otvory
     return p.part
 
 
