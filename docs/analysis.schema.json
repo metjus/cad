@@ -1,0 +1,874 @@
+{
+  "$defs": {
+    "Dimension": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^D\\d+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "linear",
+            "diameter",
+            "radius",
+            "angle",
+            "depth",
+            "thread",
+            "position",
+            "thickness"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        },
+        "tolerance": {
+          "$ref": "#/$defs/Tolerance",
+          "default": {
+            "type": "general",
+            "plus": null,
+            "upper": null,
+            "lower": null,
+            "fit": null
+          }
+        },
+        "belongs_to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Feature id, for example 'F2'",
+          "title": "Belongs To"
+        },
+        "view": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "View"
+        },
+        "source": {
+          "enum": [
+            "drawing",
+            "derived",
+            "standard",
+            "user",
+            "estimated",
+            "missing"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confidence"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "value",
+        "source"
+      ],
+      "title": "Dimension",
+      "type": "object"
+    },
+    "Drawing": {
+      "additionalProperties": false,
+      "properties": {
+        "projection": {
+          "default": "unknown",
+          "enum": [
+            "first_angle",
+            "third_angle",
+            "unknown"
+          ],
+          "title": "Projection",
+          "type": "string"
+        },
+        "scale": {
+          "$ref": "#/$defs/Scale",
+          "default": {
+            "declared": null,
+            "consistent": null,
+            "note": ""
+          }
+        },
+        "general_tolerance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For example 'ISO 2768-m'",
+          "title": "General Tolerance"
+        },
+        "title_block": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "title": "Title Block",
+          "type": "object"
+        }
+      },
+      "title": "Drawing",
+      "type": "object"
+    },
+    "Envelope": {
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "exclusiveMinimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "exclusiveMinimum": 0,
+          "title": "Y",
+          "type": "number"
+        },
+        "z": {
+          "exclusiveMinimum": 0,
+          "title": "Z",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "z"
+      ],
+      "title": "Envelope",
+      "type": "object"
+    },
+    "Estimate": {
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "title": "Value",
+          "type": "number"
+        },
+        "confidence": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "reasoning": {
+          "title": "Reasoning",
+          "type": "string"
+        },
+        "basis": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Basis",
+          "type": "array"
+        }
+      },
+      "required": [
+        "value",
+        "confidence",
+        "reasoning"
+      ],
+      "title": "Estimate",
+      "type": "object"
+    },
+    "Feature": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^F\\d+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "base",
+            "hole",
+            "thread",
+            "fillet",
+            "chamfer",
+            "slot",
+            "pocket",
+            "boss",
+            "rib",
+            "groove",
+            "cutout",
+            "pattern",
+            "other"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "dimensions": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Dimensions",
+          "type": "array"
+        },
+        "count": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "through": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Through"
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pattern"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "thread": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Thread"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "description"
+      ],
+      "title": "Feature",
+      "type": "object"
+    },
+    "Issue": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^I\\d+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "missing",
+            "conflict",
+            "ambiguous",
+            "illegible"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "blocking",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "dimension": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dimension"
+        },
+        "features": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Features",
+          "type": "array"
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Estimate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Resolution"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "severity",
+        "message"
+      ],
+      "title": "Issue",
+      "type": "object"
+    },
+    "Part": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "material": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Material"
+        },
+        "purpose": {
+          "default": "unknown",
+          "enum": [
+            "fdm",
+            "machining",
+            "other",
+            "unknown"
+          ],
+          "title": "Purpose",
+          "type": "string"
+        },
+        "envelope_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Part",
+      "type": "object"
+    },
+    "Pattern": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "linear",
+            "circular",
+            "grid",
+            "other"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "count": {
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "pitch_dim": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pitch Dim"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "count"
+      ],
+      "title": "Pattern",
+      "type": "object"
+    },
+    "Resolution": {
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "enum": [
+            "user",
+            "estimated",
+            "stopped"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "method"
+      ],
+      "title": "Resolution",
+      "type": "object"
+    },
+    "Scale": {
+      "additionalProperties": false,
+      "properties": {
+        "declared": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Declared"
+        },
+        "consistent": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Consistent"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "title": "Scale",
+      "type": "object"
+    },
+    "Thread": {
+      "additionalProperties": false,
+      "properties": {
+        "designation": {
+          "description": "For example 'M4x0.7'",
+          "title": "Designation",
+          "type": "string"
+        },
+        "standard": {
+          "default": "ISO 261",
+          "title": "Standard",
+          "type": "string"
+        },
+        "length": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Length"
+        },
+        "modeled_as": {
+          "default": "core_diameter",
+          "enum": [
+            "core_diameter",
+            "nominal_diameter"
+          ],
+          "title": "Modeled As",
+          "type": "string"
+        },
+        "core_diameter": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Core Diameter"
+        }
+      },
+      "required": [
+        "designation"
+      ],
+      "title": "Thread",
+      "type": "object"
+    },
+    "Tolerance": {
+      "additionalProperties": false,
+      "description": "Tolerance of one dimension.\n\ngeneral:   the drawing's general tolerance applies (drawing.general_tolerance)\nsymmetric: +/- plus\nlimits:    value + lower .. value + upper\nfit:       ISO 286 fit such as H7; upper/lower are the resolved deviations in mm",
+      "properties": {
+        "type": {
+          "default": "general",
+          "enum": [
+            "general",
+            "symmetric",
+            "limits",
+            "fit"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "plus": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plus"
+        },
+        "upper": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upper"
+        },
+        "lower": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lower"
+        },
+        "fit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fit"
+        }
+      },
+      "title": "Tolerance",
+      "type": "object"
+    },
+    "Units": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "default": "mm",
+          "enum": [
+            "mm",
+            "inch"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "model": {
+          "const": "mm",
+          "default": "mm",
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "title": "Units",
+      "type": "object"
+    },
+    "View": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^V\\d+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "front",
+            "top",
+            "right",
+            "left",
+            "bottom",
+            "rear",
+            "iso",
+            "section",
+            "detail",
+            "photo",
+            "other"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "label": {
+          "default": "",
+          "title": "Label",
+          "type": "string"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scale"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Pixel rectangle [x0, y0, x1, y1] of the view in the source image",
+          "title": "Region"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "type"
+      ],
+      "title": "View",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "mode": {
+      "enum": [
+        "drawing",
+        "photo"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "approximate": {
+      "default": false,
+      "title": "Approximate",
+      "type": "boolean"
+    },
+    "units": {
+      "$ref": "#/$defs/Units",
+      "default": {
+        "source": "mm",
+        "model": "mm"
+      }
+    },
+    "part": {
+      "$ref": "#/$defs/Part"
+    },
+    "views": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/View"
+      },
+      "title": "Views",
+      "type": "array"
+    },
+    "drawing": {
+      "$ref": "#/$defs/Drawing",
+      "default": {
+        "projection": "unknown",
+        "scale": {
+          "consistent": null,
+          "declared": null,
+          "note": ""
+        },
+        "general_tolerance": null,
+        "title_block": {}
+      }
+    },
+    "dimensions": {
+      "items": {
+        "$ref": "#/$defs/Dimension"
+      },
+      "title": "Dimensions",
+      "type": "array"
+    },
+    "features": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Feature"
+      },
+      "title": "Features",
+      "type": "array"
+    },
+    "issues": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Issue"
+      },
+      "title": "Issues",
+      "type": "array"
+    }
+  },
+  "required": [
+    "mode",
+    "part",
+    "dimensions"
+  ],
+  "title": "Analysis",
+  "type": "object"
+}

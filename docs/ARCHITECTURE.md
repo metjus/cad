@@ -31,7 +31,7 @@ Obsah:
 | Téma | Rozhodnutie |
 |---|---|
 | Jazyk a UI | Python 3.12 + PySide6 (Qt 6, LGPL) |
-| 3D prehliadač | VTK cez `QVTKRenderWindowInteractor` (VTK je už závislosťou OCP) |
+| 3D prehliadač | VTK cez `QVTKRenderWindowInteractor` |
 | CAD jadro | build123d 0.14 (OpenCascade cez OCP), jednotky vždy mm |
 | Beh modelu | samostatný proces `python -I -m drawcad.cad.worker` s časovým limitom, ukončenie celého stromu procesov cez Windows Job Object |
 | AI | lokálny `claude -p`, výstup `stream-json`, prihlásenie predplatným, **bez API kľúča** |
@@ -55,7 +55,7 @@ Zvažoval som tri varianty:
 **Voľba: A.** Dôvody:
 
 - Celá appka beží na jednom Python runtime, ktorý aj tak musíme dodať kvôli build123d. Worker, MCP server pre Claude a UI zdieľajú ten istý kód (napr. meranie, tesseláciu, overovanie), takže nevznikajú dve implementácie toho istého.
-- `cadquery-ocp` (OCP) závisí od VTK, takže VTK máme „zadarmo“. Rez (`vtkPlane` + clipping), výber bodov (`vtkCellPicker`) a offscreen render na PNG sú v ňom hotové.
+- VTK je samostatná závislosť (build123d 0.14 už používa `cadquery-ocp-novtk`, takže VTK nie je v OCP pribalené). Rez (`vtkPlane` + clipping), výber bodov (`vtkCellPicker`) a offscreen render na PNG sú v ňom hotové.
 - Render 4 pohľadov pre vizuálne porovnanie s výkresom ide rovnakým VTK kódom ako prehliadač, takže Claude vidí to isté čo používateľ.
 - PySide6 je LGPL, pri dynamickom linkovaní vhodné aj na distribúciu.
 - Nevýhoda: UI v Qt Widgets nie je také „webovo“ moderné ako React. Pre nástroj tohto typu (tabuľky, log, 3D okno, formuláre) to nevadí a štýlovanie cez QSS stačí.
@@ -423,13 +423,13 @@ Pravidlá:
 from build123d import *
 from drawcad_kit import check, feature
 
-# === PARAMETRE (mm) ===
+# === PARAMETERS (mm) ===
 LENGTH = 120.0          # [D1] celková dĺžka
 WIDTH = 40.0            # [D2] šírka
 WALL = 8.0              # [D3] hrúbka steny
 HOLE_D = 6.6            # [D4] priemer montážneho otvoru
 SLOT_DEPTH = 4.0        # [D12] hĺbka drážky B (odhad)
-# === KONIEC PARAMETROV ===
+# === END PARAMETERS ===
 
 # odvodené hodnoty (nie sú v tabuľke)
 HOLE_PITCH = LENGTH - 2 * 15.0
@@ -457,7 +457,7 @@ if __name__ == "__main__":
     export_step(build(), "model.step")
 ```
 
-- Blok medzi `# === PARAMETRE` a `# === KONIEC PARAMETROV ===` obsahuje iba priradenia číselných literálov s komentárom `[Dn]`. Appka ho číta a prepisuje cez `ast`, nie regexom. Zmena v tabuľke = nová hodnota literálu + rebuild.
+- Blok medzi `# === PARAMETERS (mm) ===` a `# === END PARAMETERS ===` obsahuje iba priradenia číselných literálov s komentárom `[Dn]`. Appka ho číta a prepisuje cez `ast`, nie regexom. Zmena v tabuľke = nová hodnota literálu + rebuild.
 - `feature("F2")` zaznamená plochy vytvorené v bloku (build123d `Select.LAST`). Appka podľa toho farebne odlíši prvky s odhadnutými rozmermi.
 - `CHECKS` hovorí overovaču, **kde** má merať. Hodnotu berie overovač z `analysis.json`, nie z parametrov, takže sa nedá „podvádzať“ prepísaním parametra.
 

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "mode": "drawing",
+  "part": {"name": "Test bracket", "purpose": "machining"},
+  "views": [{"id": "V1", "source": "input/pages/page-01.png", "type": "front"}],
+  "drawing": {"projection": "first_angle", "general_tolerance": "ISO 2768-m"},
+  "dimensions": [
+    {"id": "D1", "name": "overall length", "kind": "linear", "value": 120.0, "belongs_to": "F1", "view": "V1", "source": "drawing", "confidence": 1.0},
+    {"id": "D2", "name": "width", "kind": "linear", "value": 40.0, "belongs_to": "F1", "source": "drawing"},
+    {"id": "D3", "name": "plate thickness", "kind": "thickness", "value": 10.0, "belongs_to": "F1", "source": "drawing"},
+    {"id": "D4", "name": "mounting hole diameter", "kind": "diameter", "value": 6.6,
+     "tolerance": {"type": "limits", "upper": 0.1, "lower": 0.0}, "belongs_to": "F2", "source": "standard"},
+    {"id": "D5", "name": "hole distance from left edge", "kind": "position", "value": 15.0, "belongs_to": "F2", "source": "drawing"},
+    {"id": "D6", "name": "pocket depth", "kind": "depth", "value": 4.0, "belongs_to": "F3", "source": "estimated",
+     "confidence": 0.6, "reasoning": "Same as the pocket on the opposite side."},
+    {"id": "D7", "name": "hole pitch", "kind": "linear", "value": 90.0, "belongs_to": "F2", "source": "derived",
+     "reasoning": "120 - 2 x 15"}
+  ],
+  "features": [
+    {"id": "F1", "type": "base", "description": "Plate", "dimensions": ["D1", "D2", "D3"]},
+    {"id": "F2", "type": "hole", "description": "Mounting holes 2x", "count": 2, "through": true, "dimensions": ["D4", "D5", "D7"]},
+    {"id": "F3", "type": "pocket", "description": "Pocket", "dimensions": ["D6"]}
+  ],
+  "issues": [
+    {"id": "I1", "kind": "missing", "severity": "blocking", "message": "Pocket depth is not dimensioned.",
+     "dimension": "D6", "features": ["F3"],
+     "estimate": {"value": 4.0, "confidence": 0.6, "reasoning": "Same as the pocket on the opposite side."},
+     "resolution": {"method": "estimated", "value": 4.0}}
+  ]
+}
