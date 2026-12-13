@@ -416,9 +416,11 @@ class ProjectTools:
                 raise ToolFailure(self._describe(result))
             version = current_version(self.project)
         try:
-            from drawcad.viewer.render import render_views
+            from drawcad.viewer.render import render_views_isolated
 
-            paths = render_views(version.path, version.path / "renders", views)
+            paths = render_views_isolated(
+                version.path, version.path / "renders", views, python=self.python
+            )
         except Exception as exc:  # no OpenGL etc.
             raise ToolFailure(f"rendering is not available here: {exc}") from exc
         return ToolOutput(

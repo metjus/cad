@@ -91,3 +91,55 @@ def render_views(
         paths.append(path)
     window.Finalize()
     return paths
+
+
+def render_views_isolated(
+    version_dir: Path,
+    out_dir: Path,
+    views: list[str],
+    python: str | None = None,
+    timeout_s: float = 60.0,
+) -> list[Path]:
+    """render_views in a child process.
+
+    OpenGL can crash the whole process on machines without a usable driver
+    (remote desktop, some VMs); the MCP server must survive that.
+    """
+    import subprocess
+    import sys
+
+    cmd = [
+        python or sys.executable,
+        "-I",
+        "-X",
+        "utf8",
+        "-m",
+        "drawcad.viewer.render",
+        str(version_dir),
+        str(out_dir),
+        *views,
+    ]
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+            creationflags=flags,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("rendering did not finish in time") from exc
+    paths = [out_dir / f"render-{v}.png" for v in views]
+    if proc.returncode != 0 or not all(p.exists() for p in paths):
+        last = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[-1]
+        raise RuntimeError(f"OpenGL rendering failed ({last})")
+    return paths
+
+
+if __name__ == "__main__":
+    import sys
+
+    render_views(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:])
