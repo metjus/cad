@@ -200,3 +200,97 @@ def test_pdf_pages_are_rasterised(tmp_path):
     project = Project.create(tmp_path, "pdf", inputs=[pdf])
     pages = prepare_inputs(project, dpi=100)
     assert [p.name for p in pages] == ["page-01.png", "page-02.png"]
+
+
+class EditingClaude(ScriptedClaude):
+    """Also answers chat edits and independent reviews."""
+
+    def edit(self, job):
+        tools = self._tools(job)
+        source = (Path(job.project_dir) / "model.py").read_text(encoding="utf-8")
+        tools.write_model(source.replace("Box(30, 20,", "Box(32, 20,"), "wider pocket")
+        tools.build()
+        return "Made the pocket 32 mm wide."
+
+    def review(self, job):
+        tools = self._tools(job)
+        tools.draw_views(["top"])
+        tools.report_review(
+            "Matches the drawing except the pocket width.",
+            [{"severity": "warning", "view": None, "description": "pocket looks wider"}],
+        )
+        return "Done."
+
+
+def _finished_project(project, claude, rec, **kw):
+    wf = Workflow(project, claude, rec, **kw)
+    wf.start_analysis()
+    wf.wait(30)
+    wf.resolve({"I1": UserResolution("user", 4.0)})
+    wf.wait(90)
+    assert wf.state == "done", rec.logs
+    return wf
+
+
+def test_dimension_table_change_rebuilds_without_claude(project):
+    good = (FIXTURES / "model.py").read_text(encoding="utf-8")
+    claude, rec = ScriptedClaude([good]), Recorder()
+    wf = _finished_project(project, claude, rec)
+    jobs = len(claude.jobs)
+
+    assert wf.editable_dimensions() == {
+        "D1": "LENGTH",
+        "D2": "WIDTH",
+        "D3": "THICKNESS",
+        "D4": "HOLE_D",
+        "D5": "HOLE_X",
+        "D6": "POCKET_DEPTH",
+    }
+    with pytest.raises(ValueError, match="D7 do not drive"):
+        wf.apply_dimension_changes({"D7": 95.0})
+
+    wf.apply_dimension_changes({"D1": 130.0, "D6": 5.0})
+    wf.wait(90)
+    assert wf.state == "done", rec.logs
+    assert len(claude.jobs) == jobs  # Claude was not involved
+    analysis = load_analysis(project.analysis_file)
+    assert analysis.dimension("D1").value == 130.0 and analysis.dimension("D1").source == "user"
+    assert analysis.dimension("D7").value == pytest.approx(100.0)  # derived pitch followed
+    assert "LENGTH = 130.0" in project.model_file.read_text(encoding="utf-8")
+    assert ("app", "D7 follows the change: 100 mm.") in rec.logs
+
+
+def test_dimension_change_that_breaks_the_model_is_undone(project):
+    good = (FIXTURES / "model.py").read_text(encoding="utf-8")
+    wf = _finished_project(project, ScriptedClaude([good]), Recorder())
+    before = project.model_file.read_text(encoding="utf-8")
+    versions = project.load_meta().current_version
+    rec = wf.listener = Recorder()
+    wf.apply_dimension_changes({"D4": 100.0})  # the holes remove the whole plate
+    wf.wait(90)
+    assert wf.state == "failed"
+    assert project.model_file.read_text(encoding="utf-8") == before
+    assert load_analysis(project.analysis_file).dimension("D4").value == 6.6
+    assert project.load_meta().current_version == versions
+    del rec
+
+
+def test_chat_edit_and_independent_review(project):
+    good = (FIXTURES / "model.py").read_text(encoding="utf-8")
+    claude, rec = EditingClaude([good]), Recorder()
+    wf = _finished_project(project, claude, rec, independent_review=True)
+    review_job = claude.jobs[-1]
+    assert review_job.phase == "review" and review_job.new_session
+    assert review_job.session_id != "sess-42"
+    assert project.load_meta().session_id == "sess-42"  # the main session is kept
+    assert ("review", "Independent check: Matches the drawing except the pocket width.") in rec.logs
+
+    wf.independent_review = False
+    wf.start_edit("Make the pocket 32 mm wide.")
+    wf.wait(90)
+    assert wf.state == "done", rec.logs
+    edit_job = claude.jobs[-1]
+    assert edit_job.phase == "edit" and not edit_job.new_session
+    assert "Make the pocket 32 mm wide." in edit_job.prompt
+    assert "Box(32, 20," in project.model_file.read_text(encoding="utf-8")
+    assert ("user", "Make the pocket 32 mm wide.") in rec.logs

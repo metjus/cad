@@ -50,11 +50,31 @@ def test_model_phase_tools(tmp_path, phase):
     assert names == sorted(
         [
             "build",
+            "draw_views",
             "edit_model",
             "get_context",
             "lookup_standard",
             "measure",
+            "render_views",
             "verify",
             "write_model",
         ]
     )
+
+
+def test_draw_views_returns_images(tmp_path, bracket_dir):
+    from drawcad.agent_tools.tools import ProjectTools
+
+    project = Project.create(tmp_path, "srv", inputs=[])
+    analysis = json.loads((bracket_dir / "analysis.json").read_text(encoding="utf-8"))
+    ProjectTools(project, "analysis").write_analysis(analysis)
+    ProjectTools(project, "model").write_model(
+        (bracket_dir / "model.py").read_text(encoding="utf-8"), "all"
+    )
+    names, (result,) = anyio.run(
+        _session_call, project.root, "review", [("draw_views", {"views": ["top"]})]
+    )
+    assert names == ["draw_views", "get_context", "render_views", "report_review"]
+    assert not result.is_error
+    assert result.content[0].type == "text" and "120.000 x 40.000" in result.content[0].text
+    assert result.content[1].type == "image" and result.content[1].mime_type == "image/png"

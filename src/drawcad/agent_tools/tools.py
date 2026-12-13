@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,46 +23,47 @@ from drawcad.core.analysis_schema import Analysis, load_analysis, save_analysis
 from drawcad.core.project import Project
 from drawcad.core.versions import create_version, current_version
 
-PHASES = ("analysis", "estimate", "model", "repair", "edit")
+PHASES = ("analysis", "estimate", "model", "repair", "edit", "review")
+
+_MODEL_TOOLS = (
+    "get_context",
+    "write_model",
+    "edit_model",
+    "build",
+    "verify",
+    "measure",
+    "draw_views",
+    "render_views",
+    "lookup_standard",
+)
 
 PHASE_TOOLS: dict[str, tuple[str, ...]] = {
     "analysis": ("get_context", "write_analysis", "lookup_standard"),
     "estimate": ("get_context", "write_analysis", "lookup_standard"),
-    "model": (
-        "get_context",
-        "write_model",
-        "edit_model",
-        "build",
-        "verify",
-        "measure",
-        "lookup_standard",
-    ),
-    "repair": (
-        "get_context",
-        "write_model",
-        "edit_model",
-        "build",
-        "verify",
-        "measure",
-        "lookup_standard",
-    ),
-    "edit": (
-        "get_context",
-        "write_analysis",
-        "write_model",
-        "edit_model",
-        "build",
-        "verify",
-        "measure",
-        "lookup_standard",
-    ),
+    "model": _MODEL_TOOLS,
+    "repair": _MODEL_TOOLS,
+    "edit": ("write_analysis", *_MODEL_TOOLS),
+    # independent check: sees the drawing and the model's views, never model.py
+    "review": ("get_context", "draw_views", "render_views", "report_review"),
 }
 
 MAX_MODEL_BYTES = 200_000
 
 
+REVIEW_SEVERITIES = ("error", "warning", "note")
+ASPECT_WARNING_PCT = 2.0
+
+
 class ToolFailure(ValueError):
     """An error Claude should read and fix."""
+
+
+@dataclass
+class ToolOutput:
+    """Text plus images (PNG files) that Claude sees directly."""
+
+    text: str
+    images: list[Path] = field(default_factory=list)
 
 
 def _validation_message(exc: ValidationError) -> str:
@@ -124,6 +127,13 @@ class ProjectTools:
                 if i.resolution
             ]
             ctx["open_blocking_issues"] = [i.id for i in analysis.blocking_issues()]
+            ctx["views"] = [
+                {"id": v.id, "type": v.type, "source": v.source, "region": v.region}
+                for v in analysis.views
+            ]
+        if self.phase == "review":  # the reviewer judges the result, not the code
+            for key in ("model_file", "model_exists", "resolved_issues"):
+                ctx.pop(key, None)
         return json.dumps(ctx, indent=2, ensure_ascii=False)
 
     # --- analysis --------------------------------------------------------
@@ -212,7 +222,13 @@ class ProjectTools:
 
     # --- build, verify, measure -----------------------------------------
 
-    def _build(self, *, require_analysis: bool, measure: list[dict] | None = None) -> BuildResult:
+    def _build(
+        self,
+        *,
+        require_analysis: bool,
+        measure: list[dict] | None = None,
+        views: list[dict] | None = None,
+    ) -> BuildResult:
         version = current_version(self.project)
         if version is None or not self.project.model_file.exists():
             raise ToolFailure("there is no model yet; use write_model first")
@@ -229,12 +245,13 @@ class ProjectTools:
             model=self.project.model_file,
             out_dir=version.path,
             analysis=analysis,
-            mesh=measure is None,
+            mesh=measure is None and views is None,
             measure=measure,
+            views=views,
             timeout_s=self.build_timeout_s,
         )
         result = self._run(req, self.python)
-        if measure is None:
+        if measure is None and views is None:
             self.project.append_event(
                 "build_finished",
                 version=version.number,
@@ -298,6 +315,148 @@ class ProjectTools:
                 f"{spec} -> {m['value']:.4f}" if "value" in m else f"{spec} -> ERROR {m['error']}"
             )
         return "\n".join(lines)
+
+    # --- views -----------------------------------------------------------
+
+    def _view_image(self, source: str) -> Path | None:
+        """The page image a view of analysis.json refers to."""
+        candidate = Path(source)
+        if not candidate.is_absolute():
+            candidate = self.project.root / source
+        if candidate.is_file():
+            return candidate
+        name = Path(source).name
+        return next((p for p in self.project.input_images() if p.name == name), None)
+
+    def _view_specs(self, views: list[str] | None) -> list[dict]:
+        from drawcad.cad.drawviews import VIEW_DIRECTIONS
+
+        drawing_views = []
+        if self.project.analysis_file.exists():
+            drawing_views = load_analysis(self.project.analysis_file).views
+        by_id = {v.id: v for v in drawing_views}
+        if not views:  # every drawing view that has a standard direction, else the basics
+            views = [v.id for v in drawing_views if v.type in VIEW_DIRECTIONS] or [
+                "front",
+                "top",
+                "right",
+            ]
+        specs = []
+        for name in views:
+            if name in by_id:
+                v = by_id[name]
+                if v.type not in VIEW_DIRECTIONS:
+                    raise ToolFailure(
+                        f"view {v.id} is a '{v.type}' view; only standard views can be drawn: "
+                        + ", ".join(VIEW_DIRECTIONS)
+                    )
+                spec = {"view": v.type, "id": v.id}
+                image = self._view_image(v.source)
+                if image and v.region:
+                    spec.update(image=str(image), region=list(v.region))
+                specs.append(spec)
+            elif name in VIEW_DIRECTIONS:
+                specs.append({"view": name})
+            else:
+                raise ToolFailure(
+                    f"unknown view '{name}': use a view id from analysis.json "
+                    f"({', '.join(by_id) or 'none'}) or one of {', '.join(VIEW_DIRECTIONS)}"
+                )
+        return specs
+
+    def draw_views(self, views: list[str] | None = None) -> ToolOutput:
+        """2D views with hidden lines; drawing views with a region also get an overlay."""
+        result = self._build(require_analysis=False, views=self._view_specs(views))
+        if not result.data or result.data.get("error"):
+            raise ToolFailure(self._describe(result))
+        lines, images = [], []
+        for v in result.data.get("views") or []:
+            label = f"{v['id']} ({v['view']})" if v.get("id") else v["view"]
+            if v.get("error"):
+                lines.append(f"{label}: ERROR {v['error']}")
+                continue
+            w, h = v["model_size_mm"]
+            line = f"{label}: model outline {w:.3f} x {h:.3f} mm"
+            if "overlay" in v:
+                err = v["aspect_error_pct"]
+                line += (
+                    f"; drawing region aspect {v['drawing_aspect']:.4f}, model "
+                    f"{v['model_aspect']:.4f} (difference {err:.2f} %)"
+                )
+                if err > ASPECT_WARNING_PCT:
+                    line += (
+                        " - WARNING: the proportions differ; check the dimensions of this view "
+                        "and that its region is tight around the outline"
+                    )
+                images.append(Path(v["overlay"]))
+                line += ". Overlay: red = visible model edges, blue dashed = hidden."
+            else:
+                images.append(Path(v["png"]))
+            lines.append(line)
+        lines.append(
+            "Compare every line of the drawing with the model: missing or shifted holes, "
+            "chamfers, fillets, steps and slots show up as lines that do not match."
+        )
+        return ToolOutput("\n".join(lines), images)
+
+    def render_views(self, views: list[str] | None = None) -> ToolOutput:
+        """Shaded images of the current version."""
+        from drawcad.cad.drawviews import VIEW_DIRECTIONS
+
+        views = views or ["iso", "front", "top", "right"]
+        unknown = [v for v in views if v not in VIEW_DIRECTIONS]
+        if unknown:
+            raise ToolFailure(
+                f"unknown views {', '.join(unknown)}; use {', '.join(VIEW_DIRECTIONS)}"
+            )
+        version = current_version(self.project)
+        if version is None or not (version.path / "mesh.npz").exists():
+            result = self._build(require_analysis=False)
+            if not result.ok and not (result.data and result.data.get("mesh")):
+                raise ToolFailure(self._describe(result))
+            version = current_version(self.project)
+        try:
+            from drawcad.viewer.render import render_views
+
+            paths = render_views(version.path, version.path / "renders", views)
+        except Exception as exc:  # no OpenGL etc.
+            raise ToolFailure(f"rendering is not available here: {exc}") from exc
+        return ToolOutput(
+            f"Shaded views of version {version.name}: {', '.join(views)} "
+            "(front = seen from -Y, top = seen from +Z, right = seen from +X).",
+            paths,
+        )
+
+    # --- independent review ---------------------------------------------
+
+    def report_review(self, summary: str, findings: list[dict]) -> str:
+        """Store the independent reviewer's verdict for the current version."""
+        version = current_version(self.project)
+        if version is None:
+            raise ToolFailure("there is no model version to review")
+        clean = []
+        for i, f in enumerate(findings):
+            severity = f.get("severity")
+            text = (f.get("description") or "").strip()
+            if severity not in REVIEW_SEVERITIES or not text:
+                raise ToolFailure(
+                    f"finding {i + 1}: needs severity ({', '.join(REVIEW_SEVERITIES)}) "
+                    "and description"
+                )
+            clean.append({"severity": severity, "view": f.get("view"), "description": text})
+        review = {
+            "version": version.number,
+            "created": datetime.now().isoformat(timespec="seconds"),
+            "summary": summary.strip(),
+            "findings": clean,
+            "ok": not any(f["severity"] == "error" for f in clean),
+        }
+        (version.path / "review.json").write_text(
+            json.dumps(review, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        self.project.append_event("reviewed", version=version.number, ok=review["ok"])
+        errors = sum(f["severity"] == "error" for f in clean)
+        return f"Review saved for version {version.name}: {len(clean)} findings, {errors} errors."
 
     # --- standards -------------------------------------------------------
 

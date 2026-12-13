@@ -13,11 +13,17 @@ import functools
 from collections.abc import Callable
 from typing import Annotated, Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from drawcad.agent_tools.tools import PHASES, ProjectTools, ToolFailure, project_from_path
+from drawcad.agent_tools.tools import (
+    PHASES,
+    ProjectTools,
+    ToolFailure,
+    ToolOutput,
+    project_from_path,
+)
 from drawcad.cad.standards import TABLES
 
 INSTRUCTIONS = (
@@ -26,13 +32,16 @@ INSTRUCTIONS = (
 )
 
 
-def _guard(fn: Callable[..., str]) -> Callable[..., str]:
+def _guard(fn: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(fn)
-    def wrapper(*args: Any, **kwargs: Any) -> str:
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
         except ToolFailure as exc:
             raise ToolError(str(exc)) from exc
+        if isinstance(result, ToolOutput):  # text plus images Claude sees directly
+            return [result.text, *(Image(path=p) for p in result.images)]
+        return result
 
     return wrapper
 
@@ -118,6 +127,50 @@ def create_server(tools: ProjectTools) -> MCPServer:
     )
     def measure(specs: Annotated[list[dict], Field(description="Measurement specs")]) -> str:
         return tools.measure(specs)
+
+    @register(
+        "draw_views",
+        "2D line drawings of the current model with hidden lines, in the drawing's projection "
+        "(front = seen from -Y with X right and Z up, top = from +Z, right = from +X). For each "
+        "drawing view in analysis.json that has a region, the model is also drawn over the "
+        "drawing itself (red visible, blue dashed hidden) and the proportions are compared. "
+        "Use it after verify passes to catch features the CHECKS do not cover.",
+    )
+    def draw_views(
+        views: Annotated[
+            list[str] | None,
+            Field(
+                description="View ids from analysis.json (V1, V2) or names (front, top, "
+                "right, left, rear, bottom, iso). Default: all drawing views."
+            ),
+        ] = None,
+    ) -> Any:
+        return tools.draw_views(views)
+
+    @register(
+        "render_views",
+        "Shaded images of the current model (default iso, front, top, right) to look at the "
+        "3D shape as a whole.",
+    )
+    def render_views(
+        views: Annotated[
+            list[str] | None,
+            Field(description="front, top, right, left, rear, bottom, iso"),
+        ] = None,
+    ) -> Any:
+        return tools.render_views(views)
+
+    @register(
+        "report_review",
+        "Save your independent review of the model against the drawing. Call exactly once at "
+        "the end. Each finding: {severity: error|warning|note, view: 'V1' or null, "
+        "description}. Use error only for a real difference in shape or size.",
+    )
+    def report_review(
+        summary: Annotated[str, Field(description="One or two sentences: overall verdict")],
+        findings: Annotated[list[dict], Field(description="Differences found, may be empty")],
+    ) -> str:
+        return tools.report_review(summary, findings)
 
     tables = "; ".join(f"{k}: {v}" for k, v in TABLES.items())
 

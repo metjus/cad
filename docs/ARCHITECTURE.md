@@ -587,13 +587,14 @@ Testy agent_runner bežia nad zaznamenanými `stream-json` výstupmi, takže CI 
 - Inno Setup: inštalácia do `%LOCALAPPDATA%\Programs\DrawCAD` (bez práv administrátora), odkaz v ponuke Štart, odinštalácia.
 - Claude Code sa **nebalí** do inštalátora: inštaluje si ho používateľ (aktualizuje sa sám), appka ho iba nájde a skontroluje.
 - Odhadovaná veľkosť inštalátora: 300–400 MB (OCP + VTK + Qt).
+- Aktualizácie (doplnené 13. 12.): appka pri štarte zistí najnovšie GitHub Release, stiahne `DrawCAD-Setup-X.Y.Z.exe`, overí SHA-256 a spustí ho potichu s `/relaunch=1`; inštalátor prepíše program na mieste a appku znova spustí. Vydanie vznikne pushom tagu `vX.Y.Z` (musí sedieť s `__version__`).
 
 ## 15. Fázy vývoja
 
 | Fáza | Obsah |
 |---|---|
 | 1 (MVP) | kontrola prostredia, režim výkresu (PDF/PNG/JPG, viac strán), analýza, chýbajúce údaje (ručne/odhad/stop), modelovanie po prvkoch, overenie rozmerov a platnosti, prehliadač (rotácia, zoom, posun, rez, meranie), export STEP a STL, verzie na disku, inštalátor |
-| 2 | živý režim v UI, render pohľadov, `draw_views` s prekryvom cez výkres, nezávislá kontrola, chat úpravy, editovateľná tabuľka rozmerov s rebuildom bez Claude |
+| 2 (hotová) | živý režim v UI, render pohľadov, `draw_views` s prekryvom cez výkres, nezávislá kontrola, chat úpravy, editovateľná tabuľka rozmerov s rebuildom bez Claude |
 | 3 | režim fotky, 3MF/OBJ/GLB, kontrola tlačiteľnosti, UI histórie verzií |
 
 Poradie práce vo fáze 1: (1) kostra repa, `cad` + `drawcad_kit` + overovač + `standards` + `measure` s testami na ručne písaných `model.py`; skills `reading-drawings`, `build123d-modeling`, `drawcad-contract`; (2) `agent_tools` MCP server; (3) `agent_runner` + kontrola prostredia; (4) UI a prehliadač; (5) inštalátor.
@@ -616,3 +617,10 @@ Poradie práce vo fáze 1: (1) kostra repa, `cad` + `drawcad_kit` + overovač + 
 2. **Jazyk UI**: angličtina (`strings_en.py`). Dokumentácia v repe ostáva po slovensky.
 3. **Model Claude**: predvolene `opus` s `--effort high`, v nastaveniach prepínateľné na `sonnet`.
 4. **Distribúcia**: zatiaľ iba osobné použitie. Inštalátor sa nepodpisuje (Windows SmartScreen pri prvom spustení zobrazí upozornenie, „More info“ → „Run anyway“); licenčný prehľad stačí základný.
+
+## 18. Fáza 2: doplnky k návrhu
+
+- Prekryv `draw_views`: `views[].region` v analysis.json je **tesný** obdĺžnik okolo obrysu dielu v danom pohľade (bez kót). Obrys modelu sa do neho vpíše so zachovaním pomeru strán; rozdiel pomeru šírka/výška nad 2 % je varovanie pre Claude. Smery pohľadov: front = z −Y (X doprava, Z hore), top = z +Z (Y hore), right = z +X; skill `build123d-modeling` to vyžaduje aj pre orientáciu modelu.
+- Úprava v tabuľke bez Claude: meniť sa dajú iba rozmery so značkou `[Dn]` v bloku parametrov. Odvodené rozmery bez vlastného parametra (napr. rozstup dier) sa po prebudovaní premerajú podľa svojho CHECK a zapíšu do analysis.json s poznámkou. Ak model po zmene nie je jedno platné teleso, zmena sa vráti.
+- Nezávislá kontrola: fáza `review` s nástrojmi `get_context`, `draw_views`, `render_views`, `report_review`; vlastná session (hlavná session projektu sa nemení); výsledok v `versions/NNNN/review.json`. Zapína sa v projekte prepínačom alebo tlačidlom.
+- Živý náhľad: prepínač v hlavičke projektu; vypnutý = 3D sa obnoví až po skončení behu.

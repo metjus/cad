@@ -3,12 +3,17 @@
     new -> analyzing -> needs_input -> (estimating ->) modeling -> verifying -> done
                                  \\-> stopped          repairing <-/   \\-> failed
 
+    done -> editing (chat) -> verifying ...
+    done -> verifying (dimension table changed by the user, no Claude) -> done | failed
+    done -> reviewing (optional independent check, fresh session) -> done
+
 Long steps run on a background thread; the UI follows them through the
 WorkflowListener callbacks (called from that thread).
 """
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -19,6 +24,7 @@ from typing import Literal, Protocol
 
 from drawcad.agent_runner import tasks
 from drawcad.agent_runner.base import AgentEvent, AgentJob, AgentResult, AgentRunner, SessionStarted
+from drawcad.cad.params import ParamsError, apply_overrides, parse_params
 from drawcad.cad.runner import BuildRequest, BuildResult, run_build
 from drawcad.core.analysis_schema import Analysis, load_analysis, save_analysis
 from drawcad.core.inputs import prepare_inputs
@@ -56,6 +62,10 @@ class NullListener:
 
 class WorkflowBusy(RuntimeError):
     pass
+
+
+class EditError(ValueError):
+    """A change in the dimension table that cannot be applied without Claude."""
 
 
 @dataclass(frozen=True)
@@ -111,7 +121,9 @@ class Workflow:
         python: str | None = None,
         build_timeout_s: float = 60.0,
         builder: Callable[[BuildRequest, str | None], BuildResult] = run_build,
+        independent_review: bool = False,
     ):
+        self.independent_review = independent_review
         self.project = project
         self.runner = runner
         self.listener = listener or NullListener()
@@ -165,16 +177,17 @@ class Workflow:
 
     # --- agent -----------------------------------------------------------
 
-    def _run_agent(self, phase, prompt: str) -> AgentResult:
+    def _run_agent(self, phase, prompt: str, separate_session: bool = False) -> AgentResult:
+        """Run Claude. All phases share one session, except a separate one (the review)."""
         meta = self.project.load_meta()
-        new_session = meta.session_id is None
-        session_id = meta.session_id or str(uuid.uuid4())
+        new_session = separate_session or meta.session_id is None
+        session_id = str(uuid.uuid4()) if new_session else meta.session_id
         job = AgentJob(
             phase, self.project.root, prompt, session_id=session_id, new_session=new_session
         )
 
         def on_event(event: AgentEvent) -> None:
-            if isinstance(event, SessionStarted) and event.session_id:
+            if isinstance(event, SessionStarted) and event.session_id and not separate_session:
                 self.project.update_meta(session_id=event.session_id)
             self.listener.on_agent_event(event)
 
@@ -189,7 +202,12 @@ class Workflow:
             self._forward_build_events(offset)
         finally:
             self._current_run = None
-        if new_session and self.project.load_meta().session_id is None and result.session_id:
+        if (
+            not separate_session
+            and new_session
+            and self.project.load_meta().session_id is None
+            and result.session_id
+        ):
             self.project.update_meta(session_id=result.session_id)
         return result
 
@@ -273,6 +291,8 @@ class Workflow:
             build = self.check_current()
             self.listener.on_result(build)
             if build.ok:
+                if self.independent_review:
+                    self._review()
                 self._set_state("done", "The model passed verification.")
                 return
             summary = build.data.get("verify_summary") or build.error or "verification failed"
@@ -284,6 +304,171 @@ class Workflow:
             if self._agent_failed(result):
                 return
         self._set_state("failed", "The model still fails verification after repairs.")
+
+    def start_repair(self) -> None:
+        """Let Claude fix a model that fails verification (e.g. after a table edit)."""
+        self._start(self._verify_and_repair)
+
+    # --- changes after the model is done ----------------------------------
+
+    def start_edit(self, request: str, restored_from: str | None = None) -> None:
+        """A change described in words (chat); Claude edits, then the usual verification."""
+        if not request.strip():
+            raise ValueError("describe the change")
+        if not self.project.model_file.exists():
+            raise ValueError("there is no model to change yet")
+        self._start(lambda: self._edit(request, restored_from))
+
+    def _edit(self, request: str, restored_from: str | None) -> None:
+        self._set_state("editing")
+        self.listener.on_log(request.strip(), "user")
+        result = self._run_agent("edit", tasks.edit_task(request, restored_from))
+        if self._agent_failed(result):
+            return
+        self._verify_and_repair()
+
+    def editable_dimensions(self) -> dict[str, str]:
+        """Dimension ids that drive a model parameter, mapped to the parameter name."""
+        if not self.project.model_file.exists():
+            return {}
+        try:
+            params = parse_params(self.project.model_file.read_text(encoding="utf-8"))
+        except ParamsError:
+            return {}
+        return {p.dim: p.name for p in params if p.dim}
+
+    def apply_dimension_changes(self, changes: dict[str, float]) -> None:
+        """New values from the dimension table: rebuild and verify without Claude.
+
+        Dimensions that drive a parameter change both analysis.json (source
+        'user') and the parameter literal in model.py. Derived dimensions
+        without a parameter of their own (e.g. a pitch computed from two
+        others) take the value the rebuilt model measures, with a note.
+        """
+        if not changes:
+            return
+        editable = self.editable_dimensions()
+        not_editable = sorted(set(changes) - set(editable))
+        if not_editable:
+            raise EditError(
+                f"{', '.join(not_editable)} do not drive a parameter of the model; "
+                "describe the change in the chat instead"
+            )
+        for dim, value in changes.items():
+            if not value > 0:
+                raise EditError(f"{dim}: the value must be greater than 0")
+        self._start(lambda: self._apply_dimension_changes(changes))
+
+    def _apply_dimension_changes(self, changes: dict[str, float]) -> None:
+        self._set_state("verifying", "Rebuilding with the new dimensions.")
+        source = self.project.model_file.read_text(encoding="utf-8")
+        analysis = load_analysis(self.project.analysis_file)
+        old_source, old_analysis = source, analysis
+        data = analysis.model_dump()
+        dims = {d["id"]: d for d in data["dimensions"]}
+        for dim_id, value in changes.items():
+            dims[dim_id].update(value=float(value), source="user", confidence=None, reasoning=None)
+        self.project.model_file.write_text(apply_overrides(source, changes), encoding="utf-8")
+        save_analysis(Analysis.model_validate(data), self.project.analysis_file)
+        names = ", ".join(f"{k} = {v:g}" for k, v in changes.items())
+
+        derived = self._remeasure_derived(set(changes))
+        if derived is None:  # the model no longer builds: put everything back
+            self.project.model_file.write_text(old_source, encoding="utf-8")
+            save_analysis(old_analysis, self.project.analysis_file)
+            self._set_state(
+                "failed",
+                f"With {names} the model is no longer one valid solid; the change was undone.",
+            )
+            return
+        for dim_id, value in derived.items():
+            self.listener.on_log(f"{dim_id} follows the change: {value:g} mm.", "app")
+
+        create_version(self.project, f"dimensions changed: {names}", author="user")
+        build = self.check_current()
+        self.listener.on_result(build)
+        if build.ok:
+            self._set_state("done", f"Rebuilt with {names}; all dimensions pass.")
+        else:
+            summary = build.data.get("verify_summary") or build.error or "verification failed"
+            self.listener.on_log(summary, "verify")
+            self._set_state(
+                "failed",
+                "The changed model fails verification. Use 'Fix with Claude' to repair it.",
+            )
+
+    def _remeasure_derived(self, changed: set[str]) -> dict[str, float] | None:
+        """Update derived dimensions without own parameter from the rebuilt model."""
+        analysis = load_analysis(self.project.analysis_file)
+        driving = set(self.editable_dimensions())
+        derived_ids = {
+            d.id
+            for d in analysis.dimensions
+            if d.source == "derived" and d.id not in driving and d.id not in changed
+        }
+        version = current_version(self.project)
+        probe = BuildRequest(
+            model=self.project.model_file,
+            out_dir=self.project.internal_dir / "probe",
+            mesh=False,
+            timeout_s=self.build_timeout_s,
+        )
+        result = self._build(probe, self.python)
+        if not result.data or result.data.get("error"):
+            return None
+        if not (result.data.get("validity") or {}).get("ok"):
+            return None  # e.g. a hole wider than the plate splits the part
+        checks = [c for c in result.data["build"]["checks"] if c["dim"] in derived_ids]
+        if not checks:
+            return {}
+        probe.measure = [{"kind": c["kind"], "params": c["params"]} for c in checks]
+        result = self._build(probe, self.python)
+        if not result.data or result.data.get("error"):
+            return None
+        updates = {}
+        for check, m in zip(checks, result.data.get("measurements") or [], strict=False):
+            if "value" in m:
+                updates[check["dim"]] = round(float(m["value"]), 6)
+        if updates:
+            data = analysis.model_dump()
+            for d in data["dimensions"]:
+                if d["id"] in updates and abs(d["value"] - updates[d["id"]]) > 1e-9:
+                    d["reasoning"] = (
+                        f"{d.get('reasoning') or ''} (updated to {updates[d['id']]:g} after "
+                        f"{', '.join(sorted(changed))} changed)"
+                    ).strip()
+                    d["value"] = updates[d["id"]]
+            save_analysis(Analysis.model_validate(data), self.project.analysis_file)
+        del version
+        return updates
+
+    # --- independent review -----------------------------------------------
+
+    def start_review(self) -> None:
+        self._start(self._review_only)
+
+    def _review_only(self) -> None:
+        self._review()
+        self._set_state("done", "Review finished.")
+
+    def _review(self) -> None:
+        """Fresh Claude session that sees only the drawing and the model's views."""
+        self._set_state("reviewing", "Independent check of the model against the drawing.")
+        result = self._run_agent("review", tasks.review_task(self.project), separate_session=True)
+        if result.cancelled or self._cancelled or not result.ok:
+            self.listener.on_log(f"Independent check did not finish: {result.message}", "error")
+            return
+        version = current_version(self.project)
+        review_file = version.path / "review.json" if version else None
+        if review_file is None or not review_file.exists():
+            self.listener.on_log("The independent check wrote no result.", "error")
+            return
+        review = json.loads(review_file.read_text(encoding="utf-8"))
+        self.listener.on_log(f"Independent check: {review['summary']}", "review")
+        for f in review["findings"]:
+            where = f" ({f['view']})" if f.get("view") else ""
+            kind = "error" if f["severity"] == "error" else "review"
+            self.listener.on_log(f"{f['severity'].upper()}{where}: {f['description']}", kind)
 
     # --- synchronous helpers (call from any thread) ----------------------
 

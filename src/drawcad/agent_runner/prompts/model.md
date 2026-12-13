@@ -17,3 +17,8 @@ Build `model.py` from the confirmed analysis.json, feature by feature, and finis
 
 Your final message: two or three sentences: what was modelled, anything simplified (threads
 are modelled at core diameter), and any dimension marked unverifiable and why.
+
+After verify reports PASS, call `draw_views` once and compare each overlay with the drawing.
+If a line of the drawing has no model line on it (a missing chamfer, a hole on the wrong
+side, a step at another height), fix it, add a CHECK where possible and verify again. Use
+`render_views` when you want to see the whole shape.

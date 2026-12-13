@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-Phase = Literal["analysis", "estimate", "model", "repair", "edit"]
+Phase = Literal["analysis", "estimate", "model", "repair", "edit", "review"]
 
 
 @dataclass(frozen=True)

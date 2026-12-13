@@ -10,12 +10,14 @@ from pathlib import Path
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -24,18 +26,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from drawcad.app.settings import AppSettings
 from drawcad.core.analysis_schema import Analysis, load_analysis
 from drawcad.core.project import Project
 from drawcad.core.versions import current_version, get_version
-from drawcad.core.workflow import Workflow, WorkflowBusy
+from drawcad.core.workflow import EditError, Workflow, WorkflowBusy
 from drawcad.ui import strings_en as S
 from drawcad.ui.bridge import WorkflowBridge
+from drawcad.ui.widgets.compare_dialog import CompareDialog
 from drawcad.ui.widgets.dimension_table import DimensionTable
 from drawcad.ui.widgets.issue_card import IssueCard
 from drawcad.ui.widgets.step_log import StepLog
 from drawcad.viewer.view_widget import ModelViewer
 
-RUNNING = {"analyzing", "estimating", "modeling", "verifying", "repairing", "editing"}
+RUNNING = {"analyzing", "estimating", "modeling", "verifying", "repairing", "editing", "reviewing"}
 PAGE_NONE, PAGE_MISSING, PAGE_ACTIONS = range(3)
 
 
@@ -52,12 +56,23 @@ class ProjectScreen(QWidget):
     back_requested = Signal()
     _export_done = Signal(object, str)
 
-    def __init__(self, project: Project, workflow: Workflow, bridge: WorkflowBridge, parent=None):
+    def __init__(
+        self,
+        project: Project,
+        workflow: Workflow,
+        bridge: WorkflowBridge,
+        settings: AppSettings | None = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self.project = project
         self.workflow = workflow
         self.bridge = bridge
+        self.settings = settings or AppSettings()
+        self.workflow.independent_review = self.settings.independent_review
         self._cards: list[IssueCard] = []
+        self._state = project.load_meta().state
+        self._pending_version: int | None = None  # built while live preview was off
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -106,6 +121,16 @@ class ProjectScreen(QWidget):
         self.state_label = QLabel("")
         self.state_label.setObjectName("stateLabel")
         row.addWidget(self.state_label, 1)
+        self.live = QCheckBox(S.LIVE_PREVIEW)
+        self.live.setChecked(self.settings.live_preview)
+        self.live.toggled.connect(self._on_live_toggled)
+        row.addWidget(self.live)
+        self.compare_button = QPushButton(S.COMPARE_DRAWING)
+        self.compare_button.clicked.connect(self._compare)
+        row.addWidget(self.compare_button)
+        self.review_button = QPushButton(S.RUN_REVIEW)
+        self.review_button.clicked.connect(lambda: self._safe(self.workflow.start_review))
+        row.addWidget(self.review_button)
         self.cancel_button = QPushButton(S.CANCEL)
         self.cancel_button.clicked.connect(self.workflow.cancel)
         row.addWidget(self.cancel_button)
@@ -132,11 +157,45 @@ class ProjectScreen(QWidget):
         self.table_box = QGroupBox(S.TABLE_TITLE)
         tb = QVBoxLayout(self.table_box)
         self.table = DimensionTable()
+        self.table.changes_changed.connect(self._on_table_changes)
         tb.addWidget(self.table)
         legend = QLabel(S.LEGEND)
         legend.setObjectName("muted")
+        legend.setWordWrap(True)
         tb.addWidget(legend)
+        self.changes_bar = QWidget()
+        cb = QHBoxLayout(self.changes_bar)
+        cb.setContentsMargins(0, 0, 0, 0)
+        self.changes_label = QLabel("")
+        self.changes_label.setWordWrap(True)
+        cb.addWidget(self.changes_label, 1)
+        discard = QPushButton(S.DISCARD_CHANGES)
+        discard.clicked.connect(lambda: self._refresh_table())
+        apply = QPushButton(S.APPLY_CHANGES)
+        apply.setObjectName("primary")
+        apply.clicked.connect(self._apply_changes)
+        cb.addWidget(discard)
+        cb.addWidget(apply)
+        self.changes_bar.hide()
+        tb.addWidget(self.changes_bar)
         col.addWidget(self.table_box, 1)
+
+        self.chat_box = QGroupBox(S.CHAT_TITLE)
+        chat = QHBoxLayout(self.chat_box)
+        self.chat_input = QPlainTextEdit()
+        self.chat_input.setPlaceholderText(S.CHAT_PLACEHOLDER)
+        self.chat_input.setFixedHeight(64)
+        chat.addWidget(self.chat_input, 1)
+        send = QPushButton(S.CHAT_SEND)
+        send.setObjectName("primary")
+        send.clicked.connect(self._send_chat)
+        chat.addWidget(send)
+        col.addWidget(self.chat_box)
+
+        auto = QCheckBox(S.AUTO_REVIEW)
+        auto.setChecked(self.settings.independent_review)
+        auto.toggled.connect(self._on_auto_review)
+        col.addWidget(auto)
 
         self.export_box = QGroupBox(S.EXPORT_TITLE)
         eb = QHBoxLayout(self.export_box)
@@ -199,9 +258,13 @@ class ProjectScreen(QWidget):
         self.retry_model = QPushButton(S.RETRY_MODEL)
         self.retry_model.setObjectName("primary")
         self.retry_model.clicked.connect(lambda: self._safe(self.workflow.start_modeling))
+        self.fix_button = QPushButton(S.FIX_WITH_CLAUDE)
+        self.fix_button.setObjectName("primary")
+        self.fix_button.clicked.connect(lambda: self._safe(self.workflow.start_repair))
         row.addStretch(1)
         row.addWidget(self.retry_analysis)
         row.addWidget(self.retry_model)
+        row.addWidget(self.fix_button)
         return page
 
     # --- state -----------------------------------------------------------
@@ -220,17 +283,31 @@ class ProjectScreen(QWidget):
             self._on_version_built(version.number, True)
         self._refresh_table()
 
+    def _has_model(self) -> bool:
+        version = current_version(self.project)
+        return bool(self.project.model_file.exists() and version)
+
     def _on_state(self, state: str, message: str) -> None:
+        self._state = state
         self.state_label.setText(S.STATE_TEXT.get(state, state))
         self.state_message.setText(message)
         running = state in RUNNING
+        has_model = self._has_model()
         self.cancel_button.setVisible(running)
+        self.compare_button.setEnabled(not running and has_model)
+        self.review_button.setEnabled(not running and has_model and state == "done")
+        self.chat_box.setEnabled(not running and has_model and state in ("done", "failed"))
+        if not running and self._pending_version is not None:
+            number, self._pending_version = self._pending_version, None
+            self._on_version_built(number, True)
         if state == "needs_input":
             self._show_issues()
             self.pages.setCurrentIndex(PAGE_MISSING)
         elif state in ("failed", "stopped"):
             analysis = self._analysis()
-            self.retry_model.setVisible(bool(analysis and analysis.is_ready_for_modeling()))
+            ready = bool(analysis and analysis.is_ready_for_modeling())
+            self.retry_model.setVisible(ready and not has_model)
+            self.fix_button.setVisible(ready and has_model)
             self.pages.setCurrentIndex(PAGE_ACTIONS)
         else:
             self.pages.setCurrentIndex(PAGE_NONE)
@@ -246,9 +323,14 @@ class ProjectScreen(QWidget):
         version = current_version(self.project)
         result = version.result() if version else None
         rows = (result or {}).get("verify", {}) or {}
+        idle = self._state not in RUNNING and self._state != "needs_input"
+        self.table.set_editable(set(self.workflow.editable_dimensions()) if idle else set())
         self.table.show_analysis(analysis, rows.get("rows"))
 
     def _on_version_built(self, number: int, ok: bool) -> None:
+        if not self.live.isChecked() and self._state in RUNNING:
+            self._pending_version = number  # shown when the run ends
+            return
         try:
             version = get_version(self.project, number)
         except KeyError:
@@ -318,6 +400,54 @@ class ProjectScreen(QWidget):
             action()
         except (WorkflowBusy, ValueError) as exc:
             self.log.add(str(exc), "error")
+
+    # --- changes, comparison, review -------------------------------------
+
+    def _on_live_toggled(self, on: bool) -> None:
+        self.settings.live_preview = on
+        self.settings.save()
+        if on and self._pending_version is not None:
+            number, self._pending_version = self._pending_version, None
+            self._on_version_built(number, True)
+
+    def _on_auto_review(self, on: bool) -> None:
+        self.settings.independent_review = on
+        self.settings.save()
+        self.workflow.independent_review = on
+
+    def _on_table_changes(self, changes: dict) -> None:
+        self.changes_bar.setVisible(bool(changes))
+        self.changes_label.setText(S.CHANGES_PENDING.format(n=len(changes)))
+
+    def _apply_changes(self) -> None:
+        changes = self.table.pending_changes()
+        bad = [d for d, v in changes.items() if isinstance(v, str)]
+        if bad:
+            self.changes_label.setText(S.NOT_A_NUMBER.format(dim=", ".join(bad)))
+            return
+        try:
+            self.workflow.apply_dimension_changes(changes)
+        except (EditError, WorkflowBusy, ValueError) as exc:
+            self.changes_label.setText(str(exc))
+            return
+        self.changes_bar.hide()
+
+    def _send_chat(self) -> None:
+        text = self.chat_input.toPlainText().strip()
+        if not text:
+            return
+        try:
+            self.workflow.start_edit(text)
+        except (WorkflowBusy, ValueError) as exc:
+            self.log.add(str(exc), "error")
+            return
+        self.chat_input.clear()
+
+    def _compare(self) -> None:
+        dialog = CompareDialog(
+            self.project, self.workflow.python, self.workflow.build_timeout_s, self
+        )
+        dialog.show()
 
     # --- export ----------------------------------------------------------
 

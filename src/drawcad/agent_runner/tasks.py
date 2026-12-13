@@ -72,3 +72,11 @@ def edit_task(request: str, restored_from: str | None = None) -> str:
             "have that content. Read them again before changing anything.\n\n"
         )
     return text + f"Change requested by the user:\n{request.strip()}"
+
+
+def review_task(project: Project) -> str:
+    meta = project.load_meta()
+    return (
+        f"Check the 3D model of the part '{meta.name}' against its drawing, independently.\n\n"
+        "Drawing images:\n" + _inputs(project) + "\n\nFinish with report_review."
+    )

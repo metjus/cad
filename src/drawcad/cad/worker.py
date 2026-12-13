@@ -2,7 +2,8 @@
 
     python -I -m drawcad.cad.worker --model model.py --out versions/0007
         [--params overrides.json] [--analysis analysis.json]
-        [--mesh] [--brep] [--export step=exports/part.step --export stl:fine=exports/part.stl]
+        [--views views.json] [--mesh] [--brep]
+        [--export step=exports/part.step --export stl:fine=exports/part.stl]
 
 The worker always writes <out>/result.json and exits with code 0, also when
 model.py fails; the failure is described in result.json. A non-zero exit code
@@ -21,7 +22,8 @@ result.json:
     "verify_summary": str | null,
     "mesh": {...} | null,
     "exports": {"step": "path", ...},
-    "measurements": [{"spec": {...}, "value": float} | {"spec": {...}, "error": str}] | null
+    "measurements": [{"spec": {...}, "value": float} | {"spec": {...}, "error": str}] | null,
+    "views": [{view, id, model_size_mm, png, overlay?, aspect_error_pct?, ...}] | null
   }
 """
 
@@ -185,6 +187,11 @@ def run(args: argparse.Namespace) -> dict:
 
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
+        if args.views:
+            from drawcad.cad.drawviews import draw_views
+
+            specs = json.loads(Path(args.views).read_text(encoding="utf-8"))
+            result["views"] = draw_views(part, specs, out / "views")
         if args.brep:
             from build123d import export_brep
 
@@ -222,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--params")
     parser.add_argument("--analysis")
     parser.add_argument("--measure", help="JSON file with a list of measurement specs")
+    parser.add_argument("--views", help="JSON file with a list of 2D view specs (drawviews)")
     parser.add_argument("--mesh", action="store_true")
     parser.add_argument("--brep", action="store_true")
     parser.add_argument("--export", action="append", type=_parse_export, default=[])

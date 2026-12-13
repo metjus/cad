@@ -14,6 +14,8 @@ KIND_COLOURS = {
     "result": "#2f7d4f",
     "verify": "#9a5b13",
     "error": "#b3261e",
+    "user": "#6b3fa0",
+    "review": "#0f6b6b",
 }
 
 

@@ -36,6 +36,7 @@ State = Literal[
     "repairing",
     "done",
     "editing",
+    "reviewing",
     "stopped",
     "failed",
 ]

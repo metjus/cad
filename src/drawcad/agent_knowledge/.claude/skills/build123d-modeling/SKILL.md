@@ -11,6 +11,10 @@ description: Reliable build123d (0.14) patterns for single machined or printed p
   drawing's datum suggests otherwise (e.g. a turned part: axis on Z). Then drawing positions
   measured from the left/front/bottom edge are plain coordinates, and CHECKS stay simple.
 - `Box(l, w, h, align=(Align.MIN, Align.MIN, Align.MIN))` puts the box from (0,0,0) to (l,w,h).
+- Orient the part like the drawing: the drawing's front view looks along +Y (seen from -Y),
+  with X to the right and Z up; the top view looks down -Z. `draw_views` and `render_views`
+  use exactly these directions, so a part modelled in another orientation will not line up
+  with the drawing in the overlay.
 
 ## Builder mode skeleton
 
