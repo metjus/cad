@@ -185,3 +185,18 @@ def test_apply_resolutions_requires_values():
         apply_resolutions(analysis, {"I1": UserResolution("estimated")})
     done = apply_resolutions(analysis, {"I1": UserResolution("user", 3.5)})
     assert done.dimension("D6").source == "user" and done.is_ready_for_modeling()
+
+
+def test_pdf_pages_are_rasterised(tmp_path):
+    import pymupdf
+
+    from drawcad.core.inputs import prepare_inputs
+
+    pdf = tmp_path / "drawing.pdf"
+    with pymupdf.open() as doc:
+        for _ in range(2):
+            doc.new_page(width=595, height=842).insert_text((72, 72), "120")
+        doc.save(pdf)
+    project = Project.create(tmp_path, "pdf", inputs=[pdf])
+    pages = prepare_inputs(project, dpi=100)
+    assert [p.name for p in pages] == ["page-01.png", "page-02.png"]

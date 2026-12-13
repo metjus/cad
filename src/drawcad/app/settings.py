@@ -1,0 +1,50 @@
+"""User settings, stored as JSON in the user's application data folder."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+
+def app_data_dir() -> Path:
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "DrawCAD"
+
+
+def default_projects_dir() -> Path:
+    return Path.home() / "Documents" / "DrawCAD" / "Projects"
+
+
+@dataclass
+class AppSettings:
+    projects_dir: str = field(default_factory=lambda: str(default_projects_dir()))
+    claude_path: str | None = None
+    model: str = "opus"
+    effort: str = "high"
+    build_timeout_s: float = 60.0
+    recent_projects: list[str] = field(default_factory=list)
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> AppSettings:
+        path = path or app_data_dir() / "settings.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return cls()
+        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        return cls(**known)
+
+    def save(self, path: Path | None = None) -> None:
+        path = path or app_data_dir() / "settings.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+
+    def remember_project(self, project_dir: Path) -> None:
+        p = str(project_dir)
+        self.recent_projects = [p] + [r for r in self.recent_projects if r != p][:19]

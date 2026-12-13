@@ -1,0 +1,129 @@
+"""All user-visible text of the app (English). No emoji anywhere in the UI."""
+
+APP_NAME = "DrawCAD"
+
+# environment
+ENV_TITLE = "Claude Code is needed"
+ENV_CHECK = "Check again"
+ENV_SIGN_IN = "Sign in"
+ENV_CHECKING = "Checking Claude Code..."
+ENV_READY = "Claude Code {version} is ready ({method})."
+
+# start screen
+START_TITLE = "New model"
+START_SUBTITLE = "Turn a technical drawing into an exact parametric 3D model."
+START_MODE_DRAWING = "Technical drawing (PDF, PNG, JPG, several pages or views)"
+START_MODE_PHOTO = "Photo of an object (coming in a later version)"
+START_FILES = "Drawing files"
+START_ADD_FILES = "Add files..."
+START_CLEAR_FILES = "Clear"
+START_NAME = "Part name"
+START_NOTE = "Note (optional)"
+START_NOTE_HINT = "Purpose, material, process, e.g. 'machined, AlMgSi1' or 'FDM print'"
+START_BEGIN = "Start analysis"
+START_RECENT = "Recent projects"
+START_OPEN = "Open"
+START_OPEN_FOLDER = "Open project folder..."
+START_NO_FILES = "Add at least one drawing file."
+START_NO_NAME = "Enter a part name."
+FILE_FILTER = "Drawings (*.pdf *.png *.jpg *.jpeg *.webp)"
+
+# project screen
+STATE_TEXT = {
+    "new": "Ready to start",
+    "analyzing": "Claude is reading the drawing",
+    "needs_input": "Your input is needed",
+    "estimating": "Claude is estimating missing values",
+    "modeling": "Claude is building the model",
+    "verifying": "Verifying the model",
+    "repairing": "Claude is fixing verification errors",
+    "done": "Model verified",
+    "editing": "Claude is changing the model",
+    "stopped": "Stopped",
+    "failed": "Something went wrong",
+}
+LOG_TITLE = "Steps"
+CANCEL = "Cancel"
+RETRY_MODEL = "Model again"
+RETRY_ANALYSIS = "Analyse again"
+BACK_HOME = "All projects"
+OPEN_FOLDER = "Open folder"
+
+# missing data
+MISSING_TITLE = "Missing or unclear information"
+MISSING_INTRO = "Claude could not find everything needed to model the part. Decide for each item:"
+MISSING_ENTER = "Enter value"
+MISSING_ESTIMATE = "Let Claude estimate"
+MISSING_ACCEPT = "Accept estimate"
+MISSING_STOP = "Stop modelling"
+MISSING_ESTIMATE_RUN = "Estimate selected"
+MISSING_CONTINUE = "Continue"
+MISSING_ESTIMATE_TEXT = "Estimate: {value:g} mm, confidence {confidence:.0%}. {reasoning}"
+MISSING_NEED_ANSWER = "Choose an option for every item."
+MISSING_NEED_ESTIMATES = "Run the estimate first, or choose another option."
+WARNINGS_TITLE = "Warnings"
+
+# result
+TABLE_TITLE = "Dimensions"
+TABLE_HEADERS = ["ID", "Name", "Drawing", "Tolerance", "Model", "Deviation", "Source", "Status"]
+STATUS_TEXT = {
+    "ok": "OK",
+    "fail": "Out of limit",
+    "unverifiable": "Not checked automatically",
+    "no_check": "No check",
+    "error": "Error",
+    "unknown_dimension": "Unknown",
+    None: "",
+}
+SOURCE_TEXT = {
+    "drawing": "Drawing",
+    "derived": "Derived",
+    "standard": "Standard",
+    "user": "You",
+    "estimated": "Estimated",
+    "missing": "Missing",
+}
+LEGEND = "Orange: estimated values. Red: out of limit."
+EXPORT_TITLE = "Export"
+EXPORT_STEP = "Export STEP"
+EXPORT_STL = "Export STL"
+EXPORT_QUALITY = "Mesh quality"
+EXPORT_QUALITIES = {"coarse": "Coarse", "standard": "Standard", "fine": "Fine"}
+EXPORT_DONE = "Saved {path}"
+EXPORT_FAILED = "Export failed: {error}"
+SAVE_AS = "Save as"
+
+# viewer
+VIEWER_EMPTY = "The 3D model appears here when it has been built."
+VIEW_FIT = "Fit"
+VIEW_FIT_TIP = "Fit the model into the view"
+VIEW_FRONT = "Front"
+VIEW_TOP = "Top"
+VIEW_RIGHT = "Right"
+VIEW_ISO = "Iso"
+SECTION = "Section"
+SECTION_TIP = "Cut the model with a plane normal to {axis}"
+MEASURE = "Measure"
+MEASURE_TIP = "Click two points to measure; snaps to corners, edge midpoints and circle centres"
+MEASURE_HINT = "Click the first point."
+MEASURE_SECOND = "First point ({kind}). Click the second point."
+MEASURE_RESULT = "Distance {d:.3f} mm   dX {dx:.3f}   dY {dy:.3f}   dZ {dz:.3f}"
+
+# agent log
+TOOL_TEXT = {
+    "get_context": "Reading the project",
+    "write_analysis": "Saving the analysis",
+    "write_model": "Writing the model: {step}",
+    "edit_model": "Changing the model: {step}",
+    "build": "Building the model",
+    "verify": "Verifying all dimensions",
+    "measure": "Measuring the model",
+    "lookup_standard": "Looking up a standard value ({table})",
+    "Read": "Reading {file}",
+    "Skill": "Loading guide: {skill}",
+}
+RETRY_TEXT = (
+    "Claude is busy or the subscription limit was reached ({error}). "
+    "Retrying in {seconds:.0f} s (attempt {attempt} of {max})."
+)
+TOOLS_FAILED = "The DrawCAD tools could not start inside Claude Code."

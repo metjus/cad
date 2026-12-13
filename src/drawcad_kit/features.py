@@ -37,24 +37,61 @@ def fingerprint(face) -> Fingerprint:
     )
 
 
-def _active_faces() -> set[Fingerprint]:
+def surface_key(face) -> tuple:
+    """Identity of the underlying surface, independent of the face's trimming.
+
+    A face whose surface already existed before a step was only trimmed by
+    that step (e.g. the top face around a new pocket); it was not created by it.
+    """
+    kind = str(face.geom_type).split(".")[-1]
+    try:
+        if kind == "PLANE":
+            n = face.normal_at(face.center()).normalized()
+            d = n.dot(face.center())
+            return (kind, round(n.X, 4), round(n.Y, 4), round(n.Z, 4), round(d, 3))
+        if kind == "CYLINDER":
+            axis = face.axis_of_rotation
+            direction = axis.direction.normalized()
+            p = axis.position
+            foot = p - direction * p.dot(direction)  # axis point closest to the origin
+            sign = 1 if (direction.X, direction.Y, direction.Z) >= (0, 0, 0) else -1
+            return (
+                kind,
+                round(face.radius, 4),
+                *(round(sign * c, 4) for c in (direction.X, direction.Y, direction.Z)),
+                round(foot.X, 3),
+                round(foot.Y, 3),
+                round(foot.Z, 3),
+            )
+    except Exception:
+        pass
+    return ("FACE", *fingerprint(face))
+
+
+def _active_faces() -> list:
     from build123d import BuildPart
 
     ctx = BuildPart._get_context()
     if ctx is None or ctx.part is None:
-        return set()
+        return []
     try:
-        return {fingerprint(f) for f in ctx.part.faces()}
+        return list(ctx.part.faces())
     except Exception:  # an empty part has no faces yet
-        return set()
+        return []
 
 
 @contextmanager
 def feature(feature_id: str) -> Iterator[None]:
     before = _active_faces()
+    before_prints = {fingerprint(f) for f in before}
+    before_surfaces = {surface_key(f) for f in before}
     yield
-    after = _active_faces()
-    _RECORDED.setdefault(feature_id, []).extend(sorted(after - before))
+    created = [
+        fingerprint(f)
+        for f in _active_faces()
+        if fingerprint(f) not in before_prints and surface_key(f) not in before_surfaces
+    ]
+    _RECORDED.setdefault(feature_id, []).extend(sorted(created))
 
 
 def recorded_features() -> dict[str, list[Fingerprint]]:

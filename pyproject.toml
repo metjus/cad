@@ -21,6 +21,8 @@ app = [
 dev = [
     "pytest>=8",
     "mcp>=2.3,<3",
+    "PyMuPDF>=1.25",
+    "PySide6-Essentials>=6.8",
     "ruff>=0.8",
 ]
 
