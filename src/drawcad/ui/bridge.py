@@ -60,8 +60,7 @@ def describe_event(event: AgentEvent) -> tuple[str, str]:
         return template.format(**values), "tool"
     if isinstance(event, ToolResult):
         if event.is_error:
-            first = event.text.strip().splitlines()[0] if event.text.strip() else "error"
-            return first, "error"
+            return _error_text(event.text), "error"
         first = event.text.strip().splitlines()[0] if event.text.strip() else ""
         if first.startswith(("BUILD", "PASS", "FAIL", "Saved")):
             return first, "result"
@@ -81,3 +80,18 @@ def describe_event(event: AgentEvent) -> tuple[str, str]:
     if isinstance(event, SessionStarted) and not event.tools_ok:
         return S.TOOLS_FAILED, "error"
     return "", ""
+
+
+ERROR_LINES = 8
+
+
+def _error_text(text: str) -> str:
+    """A tool error with its reasons (the first line alone often ends in a colon)."""
+    lines = [line for line in text.strip().splitlines() if line.strip()]
+    if not lines:
+        return "error"
+    shown = lines[:ERROR_LINES]
+    if len(lines) > ERROR_LINES:
+        shown.append(f"... ({len(lines) - ERROR_LINES} more lines)")
+    shown.append(S.TOOL_ERROR_RETRY)
+    return "\n".join(shown)

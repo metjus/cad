@@ -28,6 +28,8 @@ PROJECT_FILE = "project.json"
 
 State = Literal[
     "new",
+    "transcribing",
+    "redraw_review",
     "analyzing",
     "needs_input",
     "estimating",
@@ -53,6 +55,7 @@ class ProjectMeta(BaseModel):
     session_id: str | None = None
     current_version: int | None = None
     known_dimension: str | None = None  # photo mode: e.g. "overall height 85 mm"
+    enhanced: bool = False  # input pages were enhanced; analysis must not re-create them
 
 
 def slugify(text: str) -> str:
@@ -78,6 +81,14 @@ class Project:
     @property
     def input_pages(self) -> Path:
         return self.root / "input" / "pages"
+
+    @property
+    def transcription_file(self) -> Path:
+        return self.root / "transcription.json"
+
+    @property
+    def redrawn_dir(self) -> Path:
+        return self.root / "redrawn"
 
     @property
     def analysis_file(self) -> Path:

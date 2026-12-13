@@ -6,6 +6,8 @@ what is specific to this run.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from drawcad.core.project import Project
 
 
@@ -14,6 +16,14 @@ def _inputs(project: Project) -> str:
     if not images:
         return "(no input images)"
     return "\n".join(f"- {p}" for p in images)
+
+
+def transcribe_task(project: Project) -> str:
+    meta = project.load_meta()
+    return (
+        f"Transcribe all text of the drawing for the part '{meta.name}' (it is of poor quality; "
+        "the pages below are already enhanced).\n\nInput images:\n" + _inputs(project)
+    )
 
 
 def analysis_task(project: Project) -> str:
@@ -27,6 +37,18 @@ def analysis_task(project: Project) -> str:
     ]
     if meta.note:
         lines += ["", f"Note from the user (purpose, material, process): {meta.note}"]
+    if project.transcription_file.exists():
+        from drawcad.core.transcription import load_transcription, readings_for_analysis
+
+        lines += [
+            "",
+            "The drawing is of poor quality, so its text was transcribed first and the user "
+            "checked every uncertain reading. Use these readings for every dimension, tolerance "
+            "and note instead of reading the digits from the image again; use the image for "
+            "geometry and for which feature each text belongs to. An item marked UNREADABLE or "
+            "NOT confirmed gives no value: the dimension is missing (a blocking issue).",
+            readings_for_analysis(load_transcription(project.transcription_file)),
+        ]
     if meta.mode == "photo":
         lines += [
             "",
@@ -64,14 +86,25 @@ def repair_task(verify_summary: str, attempt: int, max_attempts: int) -> str:
     )
 
 
-def edit_task(request: str, restored_from: str | None = None) -> str:
+def edit_task(
+    request: str, restored_from: str | None = None, attachments: list[Path] | None = None
+) -> str:
     text = ""
     if restored_from:
         text += (
             f"Note: the user restored version {restored_from}; model.py and analysis.json now "
             "have that content. Read them again before changing anything.\n\n"
         )
-    return text + f"Change requested by the user:\n{request.strip()}"
+    text += f"Change requested by the user:\n{request.strip()}"
+    if attachments:
+        text += (
+            "\n\nThe user attached these pictures to the request (photo, sketch or screenshot). "
+            "Read each one with the Read tool before changing anything and use what it shows; "
+            "a photo shows shape and arrangement, not exact sizes, so take sizes from the request, "
+            "the drawing or the analysis, and ask nothing you can see in the picture:\n"
+            + "\n".join(f"- {p}" for p in attachments)
+        )
+    return text
 
 
 def review_task(project: Project) -> str:
@@ -80,3 +113,25 @@ def review_task(project: Project) -> str:
         f"Check the 3D model of the part '{meta.name}' against its drawing, independently.\n\n"
         "Drawing images:\n" + _inputs(project) + "\n\nFinish with report_review."
     )
+
+
+def fix_review_task(summary: str, findings: list[dict]) -> str:
+    lines = [
+        "An independent check compared the finished model with the drawing and reported the "
+        "differences below. The checker did not see model.py and can be wrong.",
+        "",
+        f"Summary: {summary}",
+        "",
+    ]
+    for i, f in enumerate(findings, 1):
+        where = f" ({f['view']})" if f.get("view") else ""
+        lines.append(f"{i}. {f['severity'].upper()}{where}: {f['description']}")
+    lines += [
+        "",
+        "For each finding: zoom into the drawing (zoom_drawing) and decide whether it is real. "
+        "If a dimension was misread, correct it in analysis.json (write_analysis) first, then "
+        "fix model.py and its CHECKS, verify until PASS and check with draw_views. Leave "
+        "findings you can disprove unchanged. In your final message list each finding as "
+        "fixed or not a real difference, with one short reason.",
+    ]
+    return "\n".join(lines)

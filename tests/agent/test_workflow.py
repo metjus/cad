@@ -294,3 +294,110 @@ def test_chat_edit_and_independent_review(project):
     assert "Make the pocket 32 mm wide." in edit_job.prompt
     assert "Box(32, 20," in project.model_file.read_text(encoding="utf-8")
     assert ("user", "Make the pocket 32 mm wide.") in rec.logs
+
+
+def test_fix_review_findings_with_one_click(project):
+    good = (FIXTURES / "model.py").read_text(encoding="utf-8")
+    claude, rec = EditingClaude([good]), Recorder()
+    wf = _finished_project(project, claude, rec, independent_review=True)
+    review = wf.review_findings()
+    assert review is not None and review["findings"][0]["description"] == "pocket looks wider"
+
+    wf.independent_review = False
+    wf.start_fix_review()
+    wf.wait(90)
+    assert wf.state == "done", rec.logs
+    job = claude.jobs[-1]
+    assert job.phase == "edit" and not job.new_session
+    assert "1. WARNING: pocket looks wider" in job.prompt and "zoom_drawing" in job.prompt
+    assert ("user", "Fix the findings of the check.") in rec.logs
+    assert wf.review_findings() is None  # the new version has not been checked yet
+
+
+def test_chat_edit_with_attached_picture(project, tmp_path):
+    good = (FIXTURES / "model.py").read_text(encoding="utf-8")
+    claude, rec = EditingClaude([good]), Recorder()
+    wf = _finished_project(project, claude, rec)
+    photo = tmp_path / "photo of part.JPG"
+    photo.write_bytes(b"jpeg")
+    wf.start_edit("make it like on the photo", attachments=[photo])
+    wf.wait(90)
+    assert wf.state == "done", rec.logs
+    stored = sorted((project.root / "attachments").iterdir())
+    assert len(stored) == 1 and stored[0].suffix == ".jpg"
+    prompt = claude.jobs[-1].prompt
+    assert str(stored[0]) in prompt and "Read" in prompt
+    assert ("user", "make it like on the photo  [1 picture attached]") in rec.logs
+    with pytest.raises(ValueError, match="picture not found"):
+        wf.start_edit("again", attachments=[tmp_path / "missing.png"])
+
+
+def _drawing_png(path: Path, dpi: int) -> Path:
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=842, height=595)
+    page.draw_rect(pymupdf.Rect(100, 100, 400, 300), width=1)
+    page.insert_text((450, 120), "R2.5  42.0", fontsize=8)
+    page.get_pixmap(dpi=dpi).save(str(path))
+    return path
+
+
+class TranscribingClaude(ScriptedClaude):
+    def transcribe(self, job):
+        tools = self._tools(job)
+        page = tools.project.input_images()[0].name
+        tools.write_transcription(
+            [
+                {
+                    "id": "T1",
+                    "page": page,
+                    "region": [1400, 330, 1600, 380],
+                    "kind": "dimension",
+                    "text": "R2.5",
+                    "certain": True,
+                },
+                {
+                    "id": "T2",
+                    "page": page,
+                    "region": [1650, 330, 1850, 380],
+                    "kind": "dimension",
+                    "text": "42.0",
+                    "certain": False,
+                    "alternatives": ["42.8"],
+                    "comment": "the last digit could be 0 or 8",
+                },
+            ]
+        )
+        return "2 items, 1 uncertain."
+
+
+def test_redraw_poor_drawing_then_analyse_with_confirmed_readings(tmp_path):
+    src = _drawing_png(tmp_path / "scan.png", 100)
+    project = Project.create(tmp_path, "Poor", inputs=[src])
+    claude, rec = TranscribingClaude([]), Recorder()
+    wf = Workflow(project, claude, rec)
+    wf.start_redraw()
+    wf.wait(60)
+    assert wf.state == "redraw_review", rec.logs
+    assert project.load_meta().enhanced
+    (page,) = project.input_images()
+    import pymupdf
+
+    assert pymupdf.Pixmap(str(page)).width == 3200  # enlarged from 1170 px
+    assert (project.redrawn_dir / f"{page.stem}.png").exists()
+
+    from drawcad.core.transcription import load_transcription
+
+    t = load_transcription(project.transcription_file)
+    with pytest.raises(ValueError, match="T2"):
+        wf.accept_redraw(t)  # nothing is used before the user decides
+    t.items[1].text = "42.8"
+    t.items[1].confirmed_by_user = True
+    wf.accept_redraw(t)
+    wf.wait(30)
+    job = claude.jobs[-1]
+    assert job.phase == "analysis"
+    assert '"R2.5"' in job.prompt and '"42.8" (confirmed by the user)' in job.prompt
+    assert ("app", "Using 1 enhanced page image(s).") in rec.logs
+    assert project.input_images() == [page]  # not re-created from the original

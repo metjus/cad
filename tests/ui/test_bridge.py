@@ -24,6 +24,10 @@ def test_results_retries_and_failures():
         "result",
     )
     assert describe_event(ToolResult("1", "model.py breaks the contract", True))[1] == "error"
+    text, kind = describe_event(
+        ToolResult("1", "analysis.json is not valid:\n- views.0.type: bad\n- D2: oops", True)
+    )
+    assert kind == "error" and "views.0.type: bad" in text and "D2: oops" in text
     text, kind = describe_event(Retry(2, 10, "rate_limit", 4000))
     assert "rate_limit" in text and "4 s" in text and kind == "error"
     assert describe_event(SessionStarted("s", "m", False))[1] == "error"

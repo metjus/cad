@@ -38,7 +38,13 @@ def built(tmp_path, bracket_dir):
     page.parent.mkdir(parents=True, exist_ok=True)
     _top_view_drawing(page)
     analysis = json.loads((bracket_dir / "analysis.json").read_text(encoding="utf-8"))
-    region = [ORIGIN[0], ORIGIN[1], ORIGIN[0] + 120 * SCALE, ORIGIN[1] + 40 * SCALE]
+    # a loose region, as Claude often marks it: dimensions and text included
+    region = [
+        ORIGIN[0] - 60,
+        ORIGIN[1] - 45,
+        ORIGIN[0] + 120 * SCALE + 70,
+        ORIGIN[1] + 40 * SCALE + 110,
+    ]
     analysis["views"].append(
         {"id": "V2", "source": "input/pages/page-01.png", "type": "top", "region": region}
     )
@@ -54,17 +60,33 @@ def test_draw_views_overlays_the_drawing(built):
     assert isinstance(out, ToolOutput) and len(out.images) == 2
     assert all(p.exists() and p.stat().st_size > 1000 for p in out.images)
     assert "V2 (top): model outline 120.000 x 40.000 mm" in out.text
-    assert "difference 0.00 %" in out.text and "WARNING" not in out.text
+    import re
+
+    scale = float(re.search(r"aligned on the drawing at ([\d.]+) mm/px", out.text)[1])
+    assert scale == pytest.approx(1 / SCALE, rel=0.01) and "WARNING" not in out.text
     assert out.images[0].name == "V2-overlay.png"
     assert "front: model outline 120.000 x 10.000 mm" in out.text
 
 
-def test_draw_views_warns_about_wrong_proportions(built):
-    project, tools, analysis = built
-    analysis["views"][1]["region"][3] += 60  # drawing view much taller than the model
-    ProjectTools(project, "edit").write_analysis(analysis)
+def test_draw_views_warns_when_the_model_differs(built, bracket_dir):
+    project, tools, _ = built
+    source = (bracket_dir / "model.py").read_text(encoding="utf-8")
+    tools.write_model(source.replace("Box(30, 20,", "Box(50, 34,"), "bigger pocket")
     out = tools.draw_views(["V2"])
-    assert "WARNING" in out.text
+    assert "WARNING: large parts of the model do not match" in out.text
+
+
+def test_alignment_finds_scale_and_position(tmp_path):
+    from drawcad.cad.align import fit_view, load_ink
+
+    page = tmp_path / "d.png"
+    _top_view_drawing(page)
+    outline = [[(0, 0), (120, 0), (120, 40), (0, 40), (0, 0)]]
+    fit = fit_view(outline, (0, 0, 120, 40), load_ink(page), (40, 40, 800, 420))
+    assert fit.k == pytest.approx(SCALE, rel=0.01)
+    assert fit.ox == pytest.approx(ORIGIN[0], abs=1.5)
+    assert fit.oy == pytest.approx(ORIGIN[1], abs=1.5)
+    assert fit.coverage > 0.95
 
 
 def test_draw_views_rejects_unknown_views(built):
@@ -92,3 +114,17 @@ def test_render_views_and_review(built):
     assert "1 errors" in text
     saved = json.loads((project.versions_dir / "0002" / "review.json").read_text("utf-8"))
     assert saved["ok"] is False and saved["findings"][0]["view"] == "V2"
+
+
+def test_zoom_drawing(built):
+    project, tools, _ = built
+    out = tools.zoom_drawing("input/pages/page-01.png", [100, 100, 300, 200])
+    assert "shown at 4.00x" in out.text and out.images[0].exists()
+    import pymupdf
+
+    pix = pymupdf.Pixmap(str(out.images[0]))
+    assert (pix.width, pix.height) == (800, 400)
+    with pytest.raises(ToolFailure, match="input pages"):
+        tools.zoom_drawing(str(project.root / "project.json"), [0, 0, 10, 10])
+    with pytest.raises(ToolFailure, match="outside the image"):
+        tools.zoom_drawing("page-01.png", [5000, 5000, 6000, 6000])

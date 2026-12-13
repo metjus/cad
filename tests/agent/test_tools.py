@@ -33,14 +33,44 @@ def test_phase_limits_the_tools(project):
 def test_write_analysis_validates_and_versions(project, analysis):
     tools = ProjectTools(project, "analysis")
     broken = json.loads(json.dumps(analysis))
-    broken["dimensions"][0]["kind"] = "length"
-    with pytest.raises(ToolFailure, match=r"dimensions\.0\.kind"):
+    broken["dimensions"][0]["kind"] = "bogus"
+    with pytest.raises(ToolFailure) as err:
         tools.write_analysis(broken)
+    message = str(err.value)
+    # the first line already names the problem (the app log shows it), then all details
+    first = message.splitlines()[0]
+    assert first.startswith("analysis.json is not valid (1 problem): dimensions[D1].kind")
+    assert "'bogus'" in message and "call write_analysis again" in message
     assert not project.analysis_file.exists()
 
     text = tools.write_analysis(analysis)
     assert "version 0001" in text and "7 dimensions" in text
     assert project.load_meta().current_version == 1
+
+
+def test_write_analysis_accepts_harmless_variants(project, analysis):
+    tools = ProjectTools(project, "analysis")
+    loose = json.loads(json.dumps(analysis))
+    loose["drawing"]["projection"] = "Third-Angle"
+    loose["drawing"]["title_block"] = {"sheet": 1, "revision": None}
+    loose["dimensions"][0]["kind"] = "length"
+    loose["views"][0]["type"] = "Isometric"
+    loose["views"][0]["region"] = [10.4, 20.6, 300.2, 400.0]
+    text = tools.write_analysis(json.dumps(loose))  # also as a JSON string
+    assert "Saved analysis.json" in text and "Adjusted spelling" in text
+    saved = json.loads(project.analysis_file.read_text(encoding="utf-8"))
+    assert saved["drawing"]["projection"] == "third_angle"
+    assert saved["drawing"]["title_block"] == {"sheet": "1"}
+    assert saved["dimensions"][0]["kind"] == "linear"
+    assert saved["views"][0]["type"] == "iso"
+    assert saved["views"][0]["region"] == [10, 21, 300, 400]
+
+
+def test_write_analysis_rejects_extra_fields_with_reason(project, analysis):
+    loose = json.loads(json.dumps(analysis))
+    loose["dimensions"][1]["unit"] = "mm"
+    with pytest.raises(ToolFailure, match=r"dimensions\[D2\]\.unit: Extra inputs"):
+        ProjectTools(project, "analysis").write_analysis(loose)
 
 
 def test_estimate_phase_may_only_add_estimates(project, analysis):

@@ -17,6 +17,7 @@ from drawcad.ui import strings_en as S
 class _Signals(QObject):
     progress = Signal(int, int)
     downloaded = Signal(object)
+    patched = Signal()
     failed = Signal(str)
 
 
@@ -29,7 +30,8 @@ class UpdateBar(QFrame):
 
     later = Signal()
     skipped = Signal(str)
-    install_requested = Signal(object)
+    install_requested = Signal(object)  # path of the full installer
+    restart_requested = Signal()  # quick update applied: start the new code
 
     def __init__(self, current: str, parent=None):
         super().__init__(parent)
@@ -60,6 +62,7 @@ class UpdateBar(QFrame):
         self._signals = _Signals()
         self._signals.progress.connect(self._on_progress)
         self._signals.downloaded.connect(self._on_downloaded)
+        self._signals.patched.connect(self._on_patched)
         self._signals.failed.connect(self._on_failed)
         self.notes.clicked.connect(self._open_notes)
         self.update_now.clicked.connect(self.start_update)
@@ -105,12 +108,19 @@ class UpdateBar(QFrame):
         self.message.setText(S.UPDATE_DOWNLOADING.format(version=info.version, percent=0))
         dest = Path(tempfile.gettempdir()) / "DrawCAD-update"
 
+        quick = self.quick_possible(info)
+
         def work() -> None:
+            def progress(d: int, t: int) -> None:
+                self._signals.progress.emit(d, t)
+
             try:
-                path = updater.download(
-                    info, dest, progress=lambda d, t: self._signals.progress.emit(d, t)
-                )
-                self._signals.downloaded.emit(path)
+                if quick:  # only DrawCAD's code changed: ~1 MB, no installer
+                    wheel = updater.download_patch(info, dest, progress=progress)
+                    updater.apply_patch(wheel)
+                    self._signals.patched.emit()
+                else:
+                    self._signals.downloaded.emit(updater.download(info, dest, progress=progress))
             except updater.UpdateError as exc:
                 self._signals.failed.emit(str(exc))
 
@@ -130,6 +140,15 @@ class UpdateBar(QFrame):
         assert self.info is not None
         self.message.setText(S.UPDATE_INSTALLING.format(version=self.info.version))
         self.install_requested.emit(path)
+
+    @staticmethod
+    def quick_possible(info: updater.UpdateInfo) -> bool:
+        return updater.is_installed_build() and info.quick()
+
+    def _on_patched(self) -> None:
+        assert self.info is not None
+        self.message.setText(S.UPDATE_RESTARTING.format(version=self.info.version))
+        self.restart_requested.emit()
 
     def _on_failed(self, error: str) -> None:
         self.progress.hide()

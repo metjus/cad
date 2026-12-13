@@ -12,6 +12,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QGroupBox,
@@ -35,12 +36,27 @@ from drawcad.ui import strings_en as S
 from drawcad.ui.bridge import WorkflowBridge
 from drawcad.ui.widgets.compare_dialog import CompareDialog
 from drawcad.ui.widgets.dimension_table import DimensionTable
+from drawcad.ui.widgets.drop import (
+    IMAGE_SUFFIXES,
+    AttachmentStrip,
+    DropGroupBox,
+    install_paste_shortcut,
+)
 from drawcad.ui.widgets.issue_card import IssueCard
 from drawcad.ui.widgets.step_log import StepLog
 from drawcad.viewer.view_widget import ModelViewer
 
-RUNNING = {"analyzing", "estimating", "modeling", "verifying", "repairing", "editing", "reviewing"}
-PAGE_NONE, PAGE_MISSING, PAGE_ACTIONS = range(3)
+RUNNING = {
+    "transcribing",
+    "analyzing",
+    "estimating",
+    "modeling",
+    "verifying",
+    "repairing",
+    "editing",
+    "reviewing",
+}
+PAGE_NONE, PAGE_MISSING, PAGE_ACTIONS, PAGE_REDRAW = range(4)
 
 
 def open_in_explorer(path: Path) -> None:
@@ -131,6 +147,11 @@ class ProjectScreen(QWidget):
         self.review_button = QPushButton(S.RUN_REVIEW)
         self.review_button.clicked.connect(lambda: self._safe(self.workflow.start_review))
         row.addWidget(self.review_button)
+        self.fix_findings_button = QPushButton(S.FIX_FINDINGS)
+        self.fix_findings_button.setObjectName("primary")
+        self.fix_findings_button.setToolTip(S.FIX_FINDINGS_TIP)
+        self.fix_findings_button.clicked.connect(lambda: self._safe(self.workflow.start_fix_review))
+        row.addWidget(self.fix_findings_button)
         self.cancel_button = QPushButton(S.CANCEL)
         self.cancel_button.clicked.connect(self.workflow.cancel)
         row.addWidget(self.cancel_button)
@@ -152,6 +173,7 @@ class ProjectScreen(QWidget):
         self.pages.addWidget(QWidget())
         self.pages.addWidget(self._build_missing_page())
         self.pages.addWidget(self._build_actions_page())
+        self.pages.addWidget(self._build_redraw_page())
         col.addWidget(self.pages)
 
         self.table_box = QGroupBox(S.TABLE_TITLE)
@@ -180,16 +202,23 @@ class ProjectScreen(QWidget):
         tb.addWidget(self.changes_bar)
         col.addWidget(self.table_box, 1)
 
-        self.chat_box = QGroupBox(S.CHAT_TITLE)
-        chat = QHBoxLayout(self.chat_box)
+        self.chat_box = DropGroupBox(S.CHAT_TITLE, IMAGE_SUFFIXES)
+        chat_col = QVBoxLayout(self.chat_box)
+        chat = QHBoxLayout()
         self.chat_input = QPlainTextEdit()
         self.chat_input.setPlaceholderText(S.CHAT_PLACEHOLDER)
         self.chat_input.setFixedHeight(64)
+        self.chat_input.setAcceptDrops(False)  # dropped pictures go to the box, not as text
         chat.addWidget(self.chat_input, 1)
         send = QPushButton(S.CHAT_SEND)
         send.setObjectName("primary")
         send.clicked.connect(self._send_chat)
         chat.addWidget(send)
+        chat_col.addLayout(chat)
+        self.attachments = AttachmentStrip(lambda: self.project.internal_dir / "pasted")
+        chat_col.addWidget(self.attachments)
+        self.chat_box.files_dropped.connect(self.attachments.add)
+        install_paste_shortcut(self.chat_input, self.attachments)
         col.addWidget(self.chat_box)
 
         auto = QCheckBox(S.AUTO_REVIEW)
@@ -249,6 +278,34 @@ class ProjectScreen(QWidget):
         col.addLayout(row)
         return page
 
+    def _build_redraw_page(self) -> QWidget:
+        page = QWidget()
+        col = QVBoxLayout(page)
+        col.setContentsMargins(0, 0, 0, 0)
+        text = QLabel(S.REDRAW_REVIEW_TEXT)
+        text.setWordWrap(True)
+        col.addWidget(text)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        button = QPushButton(S.REDRAW_REVIEW_BUTTON)
+        button.setObjectName("primary")
+        button.clicked.connect(self.open_redraw_dialog)
+        row.addWidget(button)
+        col.addLayout(row)
+        return page
+
+    def open_redraw_dialog(self) -> None:
+        from drawcad.core.transcription import load_transcription
+        from drawcad.ui.widgets.redraw_dialog import RedrawDialog
+
+        if not self.project.transcription_file.exists():
+            return
+        dialog = RedrawDialog(
+            self.project, load_transcription(self.project.transcription_file), self
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._safe(lambda: self.workflow.accept_redraw(dialog.transcription))
+
     def _build_actions_page(self) -> QWidget:
         page = QWidget()
         row = QHBoxLayout(page)
@@ -296,6 +353,9 @@ class ProjectScreen(QWidget):
         self.cancel_button.setVisible(running)
         self.compare_button.setEnabled(not running and has_model)
         self.review_button.setEnabled(not running and has_model and state == "done")
+        self.fix_findings_button.setVisible(
+            not running and has_model and self.workflow.review_findings() is not None
+        )
         self.chat_box.setEnabled(not running and has_model and state in ("done", "failed"))
         if not running and self._pending_version is not None:
             number, self._pending_version = self._pending_version, None
@@ -303,6 +363,8 @@ class ProjectScreen(QWidget):
         if state == "needs_input":
             self._show_issues()
             self.pages.setCurrentIndex(PAGE_MISSING)
+        elif state == "redraw_review":
+            self.pages.setCurrentIndex(PAGE_REDRAW)
         elif state in ("failed", "stopped"):
             analysis = self._analysis()
             ready = bool(analysis and analysis.is_ready_for_modeling())
@@ -437,11 +499,12 @@ class ProjectScreen(QWidget):
         if not text:
             return
         try:
-            self.workflow.start_edit(text)
+            self.workflow.start_edit(text, attachments=self.attachments.files())
         except (WorkflowBusy, ValueError) as exc:
             self.log.add(str(exc), "error")
             return
         self.chat_input.clear()
+        self.attachments.clear()
 
     def _compare(self) -> None:
         dialog = CompareDialog(

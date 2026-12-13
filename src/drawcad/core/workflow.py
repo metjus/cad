@@ -14,11 +14,13 @@ WorkflowListener callbacks (called from that thread).
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -27,8 +29,15 @@ from drawcad.agent_runner.base import AgentEvent, AgentJob, AgentResult, AgentRu
 from drawcad.cad.params import ParamsError, apply_overrides, parse_params
 from drawcad.cad.runner import BuildRequest, BuildResult, run_build
 from drawcad.core.analysis_schema import Analysis, load_analysis, save_analysis
-from drawcad.core.inputs import prepare_inputs
+from drawcad.core.inputs import low_resolution_pages, prepare_inputs
 from drawcad.core.project import Project, State
+from drawcad.core.quality import enhance_image
+from drawcad.core.transcription import (
+    Transcription,
+    load_transcription,
+    render_redrawn,
+    save_transcription,
+)
 from drawcad.core.versions import create_version, current_version
 
 MAX_REPAIRS = 3
@@ -234,10 +243,70 @@ class Workflow:
     def start_analysis(self) -> None:
         self._start(self._analysis)
 
+    # --- poor drawings: enhance, transcribe, let the user confirm ------------
+
+    def start_redraw(self) -> None:
+        """Enhance the pages and let Claude transcribe their text for the user to check."""
+        self._start(self._redraw)
+
+    def _redraw(self) -> None:
+        self._set_state("transcribing")
+        pages = prepare_inputs(self.project)
+        for page in pages:
+            enhanced = page.with_name(page.stem + ".png")
+            size = enhance_image(page, enhanced)
+            if enhanced != page:
+                page.unlink()
+            self.listener.on_log(f"Enhanced {enhanced.name} to {size[0]} x {size[1]} px.", "app")
+        self.project.update_meta(enhanced=True)
+        self.project.transcription_file.unlink(missing_ok=True)
+        result = self._run_agent("transcribe", tasks.transcribe_task(self.project))
+        if self._agent_failed(result):
+            return
+        if not self.project.transcription_file.exists():
+            self._set_state("failed", "Claude finished without transcribing the drawing.")
+            return
+        t = load_transcription(self.project.transcription_file)
+        open_items = len(t.open_items())
+        self._set_state(
+            "redraw_review",
+            f"{len(t.items)} text items read, {open_items} need your check."
+            if open_items
+            else f"{len(t.items)} text items read, all of them clearly.",
+        )
+
+    def accept_redraw(self, transcription: Transcription) -> None:
+        """The user checked the transcription: save it, redraw the pages, start the analysis."""
+        if transcription.open_items():
+            ids = ", ".join(i.id for i in transcription.open_items())
+            raise ValueError(f"confirm or mark as unreadable first: {ids}")
+        save_transcription(transcription, self.project.transcription_file)
+        self.render_redrawn_pages(transcription)
+        self.start_analysis()
+
+    def render_redrawn_pages(self, transcription: Transcription) -> list[Path]:
+        out = []
+        for page in self.project.input_images():
+            target = self.project.redrawn_dir / f"{page.stem}.png"
+            out.append(render_redrawn(page, transcription.for_page(page.name), target))
+        return out
+
     def _analysis(self) -> None:
         self._set_state("analyzing")
-        pages = prepare_inputs(self.project)
-        self.listener.on_log(f"Prepared {len(pages)} page image(s).", "app")
+        if self.project.load_meta().enhanced and self.project.input_images():
+            pages = self.project.input_images()  # enhanced and transcribed: keep them
+            self.listener.on_log(f"Using {len(pages)} enhanced page image(s).", "app")
+            small = []
+        else:
+            pages = prepare_inputs(self.project)
+            self.listener.on_log(f"Prepared {len(pages)} page image(s).", "app")
+            small = low_resolution_pages(pages)
+        if small:
+            self.listener.on_log(
+                "Low resolution: " + ", ".join(small) + ". Small dimension text may be "
+                "unreadable; a PDF or a scan at 300 dpi gives better results.",
+                "verify",
+            )
         result = self._run_agent("analysis", tasks.analysis_task(self.project))
         if self._agent_failed(result):
             return
@@ -311,21 +380,72 @@ class Workflow:
 
     # --- changes after the model is done ----------------------------------
 
-    def start_edit(self, request: str, restored_from: str | None = None) -> None:
-        """A change described in words (chat); Claude edits, then the usual verification."""
+    def start_edit(
+        self,
+        request: str,
+        restored_from: str | None = None,
+        attachments: list[Path] | None = None,
+    ) -> None:
+        """A change described in words (chat), optionally with pictures; Claude edits, then the
+        usual verification."""
         if not request.strip():
             raise ValueError("describe the change")
         if not self.project.model_file.exists():
             raise ValueError("there is no model to change yet")
-        self._start(lambda: self._edit(request, restored_from))
+        copied = self._store_attachments(attachments or [])
+        self._start(lambda: self._edit(request, restored_from, attachments=copied))
 
-    def _edit(self, request: str, restored_from: str | None) -> None:
+    def _store_attachments(self, files: list[Path]) -> list[Path]:
+        """Copy pictures into the project, where Claude may read them and they stay on record."""
+        if not files:
+            return []
+        folder = self.project.root / "attachments"
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        copied = []
+        for i, src in enumerate(files, 1):
+            src = Path(src)
+            if not src.is_file():
+                raise ValueError(f"picture not found: {src}")
+            dest = folder / f"{stamp}-{i}{src.suffix.lower()}"
+            shutil.copy2(src, dest)
+            copied.append(dest)
+        return copied
+
+    def _edit(
+        self,
+        request: str,
+        restored_from: str | None,
+        log_text: str | None = None,
+        attachments: list[Path] | None = None,
+    ) -> None:
         self._set_state("editing")
-        self.listener.on_log(request.strip(), "user")
-        result = self._run_agent("edit", tasks.edit_task(request, restored_from))
+        line = log_text or request.strip()
+        if attachments:
+            line += f"  [{len(attachments)} picture{'s' if len(attachments) > 1 else ''} attached]"
+        self.listener.on_log(line, "user")
+        result = self._run_agent("edit", tasks.edit_task(request, restored_from, attachments))
         if self._agent_failed(result):
             return
         self._verify_and_repair()
+
+    def review_findings(self) -> dict | None:
+        """The review of the current version, if it reported anything to fix."""
+        version = current_version(self.project)
+        path = version.path / "review.json" if version else None
+        if path is None or not path.exists():
+            return None
+        review = json.loads(path.read_text(encoding="utf-8"))
+        actionable = [f for f in review["findings"] if f["severity"] in ("error", "warning")]
+        return {**review, "findings": actionable} if actionable else None
+
+    def start_fix_review(self) -> None:
+        """Send the findings of the independent check to Claude to fix (one click)."""
+        review = self.review_findings()
+        if review is None:
+            raise ValueError("the independent check found nothing to fix")
+        request = tasks.fix_review_task(review["summary"], review["findings"])
+        self._start(lambda: self._edit(request, None, log_text="Fix the findings of the check."))
 
     def editable_dimensions(self) -> dict[str, str]:
         """Dimension ids that drive a model parameter, mapped to the parameter name."""

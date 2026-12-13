@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from drawcad.core.project import Project
 from drawcad.ui import strings_en as S
+from drawcad.ui.widgets.drop import DRAWING_SUFFIXES, dropped_files
 
 
 class StartScreen(QWidget):
@@ -59,6 +60,9 @@ class StartScreen(QWidget):
         self.file_list = QListWidget()
         self.file_list.setMaximumHeight(110)
         f.addWidget(self.file_list)
+        hint = QLabel(S.START_DROP_HINT)
+        hint.setObjectName("muted")
+        f.addWidget(hint)
         row = QHBoxLayout()
         add = QPushButton(S.START_ADD_FILES)
         add.clicked.connect(self._add_files)
@@ -108,6 +112,26 @@ class StartScreen(QWidget):
         row.addStretch(1)
         r.addLayout(row)
         outer.addWidget(recent, 2)
+
+        self.setAcceptDrops(True)
+
+    # --- drag and drop ---------------------------------------------------
+
+    def dragEnterEvent(self, event):  # noqa: N802 - Qt API
+        if dropped_files(event.mimeData(), DRAWING_SUFFIXES):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):  # noqa: N802 - Qt API
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event):  # noqa: N802 - Qt API
+        files = dropped_files(event.mimeData(), DRAWING_SUFFIXES)
+        if files:
+            event.acceptProposedAction()
+            self.add_files(files)
+            self.error.setText("")
 
     # --- files -----------------------------------------------------------
 

@@ -31,6 +31,8 @@ FILE_FILTER = "Drawings (*.pdf *.png *.jpg *.jpeg *.webp)"
 # project screen
 STATE_TEXT = {
     "new": "Ready to start",
+    "transcribing": "Claude is transcribing the poor drawing",
+    "redraw_review": "Check the redrawn drawing",
     "analyzing": "Claude is reading the drawing",
     "needs_input": "Your input is needed",
     "estimating": "Claude is estimating missing values",
@@ -126,6 +128,7 @@ TOOL_TEXT = {
     "draw_views": "Comparing the model with the drawing views",
     "render_views": "Looking at the model",
     "report_review": "Writing the check result",
+    "zoom_drawing": "Zooming into the drawing",
     "Read": "Reading {file}",
     "Skill": "Loading guide: {skill}",
 }
@@ -142,7 +145,11 @@ UPDATE_LATER = "Later"
 UPDATE_SKIP = "Skip this version"
 UPDATE_NOTES = "What's new"
 UPDATE_DOWNLOADING = "Downloading DrawCAD {version}... {percent}%"
-UPDATE_INSTALLING = "Installing DrawCAD {version}. DrawCAD will close and start again."
+UPDATE_INSTALLING = (
+    "Installing DrawCAD {version}. DrawCAD closes now, the installer shows its progress "
+    "and starts DrawCAD again."
+)
+UPDATE_RESTARTING = "DrawCAD {version} is installed. Restarting..."
 UPDATE_BUSY = "Finish or stop the current run first, then update."
 UPDATE_FAILED = "Update failed: {error}"
 UPDATE_NONE = "DrawCAD {current} is up to date."
@@ -171,5 +178,58 @@ COMPARE_HELP = (
 COMPARE_RUNNING = "Drawing the views..."
 COMPARE_NONE = "There are no drawing views with a marked region to compare."
 RUN_REVIEW = "Independent check"
+FIX_FINDINGS = "Fix findings with Claude"
+FIX_FINDINGS_TIP = "Send the differences found by the independent check to Claude to fix"
 AUTO_REVIEW = "Independent check after every model (uses more of your Claude limit)"
 LIVE_PREVIEW = "Live preview"
+
+TOOL_ERROR_RETRY = "Claude reads this message, corrects the problem and tries again."
+IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp)"
+START_DROP_HINT = "or drop drawing files here"
+CHAT_ATTACH = "Attach picture..."
+CHAT_ATTACH_TIP = (
+    "Add a photo, sketch or screenshot that Claude should look at. "
+    "You can also drop images here or paste one with Ctrl+V."
+)
+CHAT_ATTACH_REMOVE = "Remove this picture"
+
+QUALITY_TITLE = "Low quality drawing"
+QUALITY_TEXT = (
+    "The drawing looks too poor to read every dimension reliably:\n\n{problems}\n\n"
+    "Small digits may be misread, and a misread dimension gives a wrong model. "
+    "The best fix is a better file (a PDF from CAD, or a scan at 300 dpi).\n\n"
+    "Redraw first: the app sharpens the image and Claude transcribes every text it can read "
+    "with certainty. You confirm or correct each unclear item before modelling starts. "
+    "Nothing is guessed."
+)
+QUALITY_REDRAW = "Redraw first (recommended)"
+QUALITY_CONTINUE = "Continue anyway"
+REDRAW_TITLE = "Check the redrawn drawing"
+REDRAW_INTRO = (
+    "Left: the sharpened original. Right: the clean copy. Blue text is what Claude read with "
+    "certainty; red frames are readings it is not sure of. For each red item compare with the "
+    "original, correct the reading if needed and tick 'Confirmed', or tick 'Unreadable' if it "
+    "cannot be read. Unreadable values become missing dimensions that you decide later. "
+    "Mouse wheel zooms; click a row to jump to it."
+)
+REDRAW_PAGE = "Page"
+REDRAW_ORIGINAL = "Original (sharpened)"
+REDRAW_CLEAN = "Redrawn"
+REDRAW_COLUMNS = ["Item", "Type", "Reading", "Confirmed", "Unreadable", "What is unclear"]
+REDRAW_ONLY_OPEN = "Show only unclear items"
+REDRAW_UPDATE = "Update preview"
+REDRAW_SAVE = "Save redrawn drawing..."
+REDRAW_SAVE_FILTER = "PDF (*.pdf);;PNG image, first page (*.png)"
+REDRAW_SAVED = "Saved: {path}"
+REDRAW_CONTINUE = "Use it and start the analysis"
+REDRAW_OK_TIP = "The reading in the 'Reading' column matches the original"
+REDRAW_UNREADABLE_TIP = "Cannot be read: the value becomes a missing dimension"
+REDRAW_CERTAIN = "read with certainty"
+REDRAW_OPEN = "{n} item(s) still need your check"
+REDRAW_ALL_DONE = "All items are checked"
+REDRAW_NOT_DONE = "Confirm or mark as unreadable first: {ids}"
+REDRAW_REVIEW_BUTTON = "Check the redrawn drawing..."
+REDRAW_REVIEW_TEXT = (
+    "Claude transcribed the text of the drawing. Check the unclear readings before the "
+    "analysis starts."
+)

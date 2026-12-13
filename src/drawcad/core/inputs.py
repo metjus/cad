@@ -56,3 +56,21 @@ def prepare_inputs(project: Project, dpi: int = PDF_DPI) -> list[Path]:
         else:
             raise InputError(f"unsupported file type: {src.name}")
     return pages
+
+
+LOW_RES_PX = 1600  # long side below this: small text on a full sheet is hard to read
+
+
+def low_resolution_pages(pages: list[Path]) -> list[str]:
+    """Names of page images too small to read small dimension text reliably."""
+    import pymupdf
+
+    small = []
+    for page in pages:
+        try:
+            pix = pymupdf.Pixmap(str(page))
+        except Exception:  # noqa: S112 - unreadable images are reported elsewhere
+            continue
+        if max(pix.width, pix.height) < LOW_RES_PX:
+            small.append(f"{page.name} ({pix.width} x {pix.height} px)")
+    return small

@@ -73,9 +73,11 @@ See `tests/fixtures/bracket/model.py`. Rules:
 ## Updates and releases
 
 Installed copies of DrawCAD check GitHub Releases at start-up (and on "Check for updates"
-in the status bar). When a newer version exists, a bar offers "Update now": the app
-downloads the installer, checks its SHA-256, closes, installs over the current version
-and starts again. Projects and settings are kept.
+in the status bar). When a newer version exists, a bar offers "Update now". If the
+bundled libraries are unchanged (same runtime fingerprint), the app downloads only its
+own wheel (~1 MB), swaps the `drawcad` and `drawcad_kit` packages and restarts. Otherwise
+it downloads the installer, which installs over the current version without questions
+(progress window only) and starts DrawCAD again. Projects and settings are kept.
 
 To publish a version: raise `__version__` in `src/drawcad/__init__.py` and merge. Then
 run the "Windows installer" workflow on `main` with "release" ticked (or push the tag
