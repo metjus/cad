@@ -1,0 +1,58 @@
+<#
+Build the DrawCAD Windows installer.
+
+Requirements on the build machine: uv, Inno Setup 6 (ISCC.exe).
+Output: build\windows\DrawCAD-Setup-<version>.exe
+
+  powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
+#>
+param(
+    [string]$Version = "",
+    [string]$PythonVersion = "3.12"
+)
+$ErrorActionPreference = "Stop"
+$root = (Resolve-Path "$PSScriptRoot\..\..").Path
+$build = Join-Path $root "build\windows"
+$stage = Join-Path $build "stage"
+
+if (-not $Version) {
+    $Version = (Select-String -Path "$root\pyproject.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+}
+Write-Host "Building DrawCAD $Version"
+
+if (Test-Path $build) { Remove-Item -Recurse -Force $build }
+New-Item -ItemType Directory -Force $stage | Out-Null
+
+# 1. A self-contained Python runtime (python-build-standalone, installed by uv)
+uv python install $PythonVersion --install-dir "$build\python"
+if ($LASTEXITCODE -ne 0) { throw "uv python install failed" }
+$pythonDir = Get-ChildItem "$build\python" -Directory | Where-Object { $_.Name -like "cpython-$PythonVersion*" } | Select-Object -First 1
+if (-not $pythonDir) { throw "Python runtime not found" }
+Copy-Item -Recurse $pythonDir.FullName "$stage\runtime"
+$python = "$stage\runtime\python.exe"
+
+# 2. DrawCAD and its dependencies into that runtime (not editable)
+uv build --wheel --out-dir "$build\dist" $root
+if ($LASTEXITCODE -ne 0) { throw "wheel build failed" }
+$wheel = Get-ChildItem "$build\dist\drawcad-*.whl" | Select-Object -First 1
+uv pip install --python $python --break-system-packages --no-cache "$($wheel.FullName)[app]"
+if ($LASTEXITCODE -ne 0) { throw "dependency install failed" }
+
+# 3. Smoke test: imports and one real build in the worker
+& $python -I -c "import drawcad, drawcad_kit, build123d, vtk, PySide6, pymupdf, mcp; print('imports ok')"
+if ($LASTEXITCODE -ne 0) { throw "import smoke test failed" }
+& $python -I -m drawcad.cad.worker --model "$root\tests\fixtures\bracket\model.py" --analysis "$root\tests\fixtures\bracket\analysis.json" --out "$build\smoke"
+$result = Get-Content "$build\smoke\result.json" | ConvertFrom-Json
+if (-not $result.ok) { throw "worker smoke test failed: $($result.error)" }
+Write-Host "worker smoke test ok"
+
+# 4. Installer
+$iscc = @(
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found" }
+& $iscc "/DAppVersion=$Version" "/DStageDir=$stage" "/DSourceRoot=$root" "/O$build" "$PSScriptRoot\drawcad.iss"
+if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+Write-Host "Done: $build\DrawCAD-Setup-$Version.exe"
