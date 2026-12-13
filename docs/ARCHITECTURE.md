@@ -11,6 +11,7 @@ Obsah:
 4. [Priebeh práce (stavový automat)](#4-priebeh-práce-stavový-automat)
 5. [Volanie Claude Code (agent_runner)](#5-volanie-claude-code-agent_runner)
 6. [Nástroje pre Claude (MCP server drawcad)](#6-nástroje-pre-claude-mcp-server-drawcad)
+6a. [Znalosti pre Claude: skills a normy v kóde](#6a-znalosti-pre-claude-skills-a-normy-v-kóde)
 7. [Formát analysis.json](#7-formát-analysisjson)
 8. [Kontrakt model.py](#8-kontrakt-modelpy)
 9. [Overenie modelu](#9-overenie-modelu)
@@ -169,8 +170,9 @@ claude -p
   --effort high
   --session-id <UUID>                  # prvý beh projektu (appka UUID vygeneruje)
   | --resume <UUID>                    # každý ďalší beh v projekte
-  --tools "Read"
-  --allowedTools "Read,mcp__drawcad"
+  --tools "Read,Skill"
+  --allowedTools "Read,Skill,mcp__drawcad"
+  --add-dir <app>\agent_knowledge
   --permission-mode dontAsk
   --permission-prompts none
   --mcp-config <projekt>\.drawcad\mcp.json
@@ -186,8 +188,9 @@ Zdôvodnenie prepínačov:
 |---|---|
 | `--output-format stream-json --verbose` | riadkový JSON po správach; `--verbose` je pre `stream-json` v `-p` potrebný |
 | `--session-id` / `--resume` | jedna session na projekt, takže pri opravách a chate Claude pozná kontext výkresu |
-| `--tools "Read"` | z vstavaných nástrojov iba čítanie (obrázky výkresu); žiadny Bash/PowerShell, Write, WebFetch |
-| `--allowedTools "Read,mcp__drawcad"` | povolí bez otázky čítanie a všetky nástroje nášho MCP servera |
+| `--tools "Read,Skill"` | z vstavaných nástrojov iba čítanie (obrázky výkresu) a načítanie skills; žiadny Bash/PowerShell, Write, WebFetch |
+| `--allowedTools "Read,Skill,mcp__drawcad"` | povolí bez otázky čítanie, skills a všetky nástroje nášho MCP servera |
+| `--add-dir <app>\agent_knowledge` | sprístupní skills dodané s appkou (`.claude/skills/` v tom priečinku), kap. 6a |
 | `--permission-mode dontAsk` | všetko ostatné sa zamietne bez čakania |
 | `--permission-prompts none` | beh nikdy nečaká na odpoveď človeka (napr. `AskUserQuestion` sa odstráni) |
 | `--mcp-config` + `--strict-mcp-config` | načíta iba náš server, nie MCP servery používateľa |
@@ -254,7 +257,75 @@ Server beží ako podproces Claude Code (stdio), vie iba o jednom priečinku pro
 | `render_views(views)` | model, repair, edit | PNG spredu/zhora/zboku/izometria, vráti ich ako obrázky, takže ich Claude priamo vidí |
 | `check_printability()` | fáza 3 | min. hrúbka steny, previsy; iba upozornenie |
 
+Doplnkové nástroje z kap. 6a: `lookup_standard`, `measure`, `section`, `draw_views`.
+
 Výhody oproti vstavaným nástrojom Write/Edit/Bash: Claude nemôže písať mimo projekt ani spúšťať ľubovoľné príkazy, každý zápis je validovaná verzia a nepotrebujeme Git Bash.
+
+## 6a. Znalosti pre Claude: skills a normy v kóde
+
+Existuje niekoľko verejných skills pre build123d a CAD (prehľad nižšie). Nepreberáme ich celé, lebo každý predpokladá iný postup (shell, vlastný CLI, web). Rozdelíme ich obsah na dve časti:
+
+- **znalosti** (ako čítať výkres, ako písať build123d) → vlastné skills v Markdown, ktoré Claude načíta, až keď ich potrebuje,
+- **postupy a tabuľky** (normy, meranie, rezy, porovnanie s výkresom) → deterministický kód v appke, sprístupnený ako MCP nástroje. Výsledok tak nezávisí od toho, či si Claude správne zapamätal tabuľku.
+
+### Skills dodané s appkou
+
+V `src/drawcad/agent_knowledge/.claude/skills/`, načítané cez `--add-dir`:
+
+| Skill | Obsah |
+|---|---|
+| `reading-drawings` | premietanie (1. a 3. uhol, ISO 128/ISO 5456), pohľady, rezy A-A, detaily, skryté hrany; symboly ⌀, R, SR, M, □, ⌴ (zahĺbenie), ⌵ (záhlbník), ↧ (hĺbka), „2x“, „TYP.“, „x45°“; reťazce a základne kót; GD&T rámčeky (do reportu, nemodelujú sa); overenie mierky v pixeloch; typické chyby (zámena ⌀ a R, pohľad zrkadlovo) |
+| `build123d-modeling` | postup po prvkoch, `BuildPart`/`BuildSketch`, `Locations`, `Mode.SUBTRACT`, `Hole`/`CounterBoreHole`/`CounterSinkHole`, výber hrán pre zaoblenie a skosenie, poradie operácií (zaoblenia nakoniec), časté chyby a ich hlásenia z OCCT |
+| `drawcad-contract` | kontrakt `model.py` (kap. 8), `feature()`, `CHECKS` s príkladmi pre každý typ kóty |
+| `estimating-missing` | ako odhadovať chýbajúce údaje: z iných kót, mierky v pixeloch, symetrie, normových hodnôt; ako určiť istotu |
+
+Systémový prompt fázy (`--append-system-prompt-file`) ostáva krátky a na skills iba odkazuje.
+
+### Normy ako kód (`cad/standards/`), nástroj `lookup_standard`
+
+| Tabuľka | Použitie |
+|---|---|
+| ISO 261 / ISO 724: metrické závity, stúpanie, jadrový priemer, vrták pre závit | modelovanie závitu na jadrový priemer, report |
+| ISO 273: priechodné diery (jemná/stredná/hrubá) | odhad „diera pre M4“ |
+| ISO 4762 / DIN 974: zahĺbenia pre skrutky s valcovou hlavou | `CounterBoreHole` |
+| ISO 10642: záhlbníky | `CounterSinkHole` |
+| ISO 2768-1 (f, m, c, v): všeobecné tolerancie dĺžok, polomerov, uhlov | tolerancie v tabuľke a reporte |
+| ISO 286-2: základné úchylky a triedy IT (H7, h6, …) | prevod `fit` na `upper`/`lower` |
+
+Claude sa normových hodnôt nepýta pamäte: zavolá `lookup_standard("clearance_hole", size="M4", class="medium")` a v analýze uvedie `source: "standard"`.
+
+### Meranie a kontrola podľa výkresu
+
+| Nástroj | Čo robí | Odkiaľ myšlienka |
+|---|---|---|
+| `measure(query)` | „virtuálne posuvné meradlo“: obálka, priemer/os valca pri bode, vzdialenosť dvoch prvkov, hrúbka steny lúčom. Claude ním skúma model počas práce, overovač z kap. 9 ho používa pre `CHECKS` | code-cad |
+| `section(plane, offset)` | rez telesom, vráti PNG a obrysy s rozmermi | code-cad |
+| `draw_views(views)` | z modelu vytvorí 2D pohľady so skrytými hranami (OCCT HLR) v rovnakom premietaní a mierke ako vstupný výkres a vráti ich ako obrázky aj prekryté cez výrez pohľadu z výkresu | vlastné, rozšírenie render porovnania |
+
+`draw_views` je najsilnejšia kontrola vernosti: Claude porovnáva výkres s výkresom, nie výkres s tieňovaným 3D renderom. Prekryv odhalí posunutú dieru alebo chýbajúce skosenie, na ktoré `CHECKS` nemyslel.
+
+### Nezávislá kontrola (fáza 2, voliteľné)
+
+Po úspešnom overení appka môže spustiť samostatný beh `claude -p` **bez** `--resume` (čistý kontext), ktorý dostane iba vstupný výkres a výstupy `draw_views`, nie `model.py`. Vráti zoznam rozdielov. Myšlienka „druhého páru očí“ pochádza z code-cad (nezávislý overovač rozmerov). Stojí to limity predplatného, preto je to prepínač.
+
+### Regresná sada
+
+`tests/benchmark/`: sada výkresov s ručne overenými očakávanými rozmermi. Skript spustí celý priebeh a zmeria úspešnosť (podiel rozmerov v tolerancii, počet opravných kôl). Každá zmena skills alebo promptov sa meria na nej. Myšlienka zo sád CAD-Bench a Text2CAD-Bench.
+
+### Režim fotky (fáza 3)
+
+Prevezmeme postup z building-3d-replicas: neisté rozmery ako pomenované parametre, mierka z jedného známeho rozmeru, porovnanie renderu modelu cez odhadnutú kameru vedľa fotky. Plné riešenie kamier a siluet je náročné, rozhodneme o ňom až vo fáze 3.
+
+### Zdroje a licencie
+
+| Zdroj | Licencia | Čo preberáme |
+|---|---|---|
+| [cristobaltormo/code-cad](https://github.com/cristobaltormo/code-cad) | MIT | virtuálne meradlo, rezy, nezávislý overovač, DFAM pravidlá pre fázu 3 |
+| [davo20019/building-3d-replicas](https://github.com/davo20019/building-3d-replicas) | MIT | postup pre režim fotky |
+| [earthtojake/text-to-cad](https://github.com/earthtojake/text-to-cad) | MIT | pravidlá „render a sám si pozri snímky“, deterministický model |
+| [rawwerks/VibeCAD](https://github.com/rawwerks/VibeCAD) (skill build123d) | overiť | inšpirácia pre `build123d-modeling` |
+
+Texty skills píšeme vlastné. Ak niekde prevezmeme text alebo kód, zachováme licenčnú poznámku MIT v `docs/LICENCES.md`.
 
 ## 7. Formát analysis.json
 
@@ -479,6 +550,8 @@ cad/
         environment.py         kontrola inštalácie a prihlásenia
         stream_parser.py       stream-json → AgentEvent
         prompts/               analysis.md, estimate.md, model.md, repair.md, edit.md
+      agent_knowledge/
+        .claude/skills/        reading-drawings, build123d-modeling, drawcad-contract, estimating-missing
       agent_tools/
         __main__.py            MCP server drawcad (stdio)
         tools.py
@@ -487,6 +560,8 @@ cad/
         runner.py              spustenie s limitom, Job Object
         params.py              čítanie/prepis bloku parametrov (ast)
         verify.py  measure.py  validity.py  tessellate.py  printability.py
+        section.py  hlr_views.py   rezy a 2D pohľady so skrytými hranami
+        standards/             ISO 261, 273, 286, 2768, 4762, 10642 ako dáta + funkcie
       viewer/
         view_widget.py  clipping.py  measure_tool.py  offscreen.py
       export/
@@ -496,6 +571,7 @@ cad/
     unit/                      schéma, params, stream_parser, verify
     cad/                       vzorové model.py → build + verify
     fixtures/                  vzorové výkresy, zaznamenané stream-json výstupy
+    benchmark/                 výkresy s očakávanými rozmermi na meranie úspešnosti
   packaging/windows/
     build.ps1                  zostavenie runtime + appky
     drawcad.iss                Inno Setup
@@ -516,10 +592,10 @@ Testy agent_runner bežia nad zaznamenanými `stream-json` výstupmi, takže CI 
 | Fáza | Obsah |
 |---|---|
 | 1 (MVP) | kontrola prostredia, režim výkresu (PDF/PNG/JPG, viac strán), analýza, chýbajúce údaje (ručne/odhad/stop), modelovanie po prvkoch, overenie rozmerov a platnosti, prehliadač (rotácia, zoom, posun, rez, meranie), export STEP a STL, verzie na disku, inštalátor |
-| 2 | živý režim v UI, render pohľadov a vizuálne porovnanie, chat úpravy, editovateľná tabuľka rozmerov s rebuildom bez Claude |
+| 2 | živý režim v UI, render pohľadov, `draw_views` s prekryvom cez výkres, nezávislá kontrola, chat úpravy, editovateľná tabuľka rozmerov s rebuildom bez Claude |
 | 3 | režim fotky, 3MF/OBJ/GLB, kontrola tlačiteľnosti, UI histórie verzií |
 
-Poradie práce vo fáze 1: (1) kostra repa, `cad` + `drawcad_kit` + overovač s testami na ručne písaných `model.py`; (2) `agent_tools` MCP server; (3) `agent_runner` + kontrola prostredia; (4) UI a prehliadač; (5) inštalátor.
+Poradie práce vo fáze 1: (1) kostra repa, `cad` + `drawcad_kit` + overovač + `standards` + `measure` s testami na ručne písaných `model.py`; skills `reading-drawings`, `build123d-modeling`, `drawcad-contract`; (2) `agent_tools` MCP server; (3) `agent_runner` + kontrola prostredia; (4) UI a prehliadač; (5) inštalátor.
 
 ## 16. Riziká
 
