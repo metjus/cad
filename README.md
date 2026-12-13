@@ -5,9 +5,20 @@ Windows desktop app that turns a technical drawing into an exact, parametric
 (`claude -p`), signed in with the user's Claude subscription. The app never
 calls the Anthropic API and never uses an API key.
 
-Status: **phase 1 (MVP) in development.** The CAD core (worker, measuring,
-verification, ISO standards) is in place; the Claude integration, the UI and
-the installer follow.
+Status: **phase 2.** Phase 1 (drawing to verified model, viewer, STEP/STL,
+installer) is done. Phase 2 adds:
+
+- `draw_views`: 2D views with hidden lines in the drawing's projection, drawn over
+  the drawing's own view region, with a proportion check; Claude uses it after
+  verification, and the user sees it with "Compare with drawing".
+- `render_views`: shaded images of the model for Claude.
+- Editable dimension table: change a value, "Apply changes" rewrites the
+  parameter and rebuilds and verifies without Claude; derived dimensions follow.
+  A change that breaks the solid is undone.
+- Changes in words ("Ask Claude for a change") and "Fix with Claude".
+- Optional independent check: a separate Claude session that sees only the
+  drawing and the model's views (not `model.py`) and reports differences.
+- "Live preview" switch: update the 3D view after every build, or only at the end.
 
 ## Architecture
 

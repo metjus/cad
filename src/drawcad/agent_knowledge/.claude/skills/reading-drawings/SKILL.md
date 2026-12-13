@@ -19,7 +19,13 @@ slowly and cross-check.
   no symbol, infer from the view arrangement and record `projection` with that reasoning in a
   `drawing.scale.note` or as an `ambiguous` warning issue.
 - Map drawing axes to model axes: front view shows X (width, to the right) and Z (height, up);
-  top view shows X and Y. Record which view is which in `views` with its pixel `region`.
+  top view shows X and Y (front side at the bottom); right view shows Y (to the right) and Z.
+  Record which view is which in `views` with its type and pixel `region`.
+- `region` is the TIGHT pixel box around the part's outline in that view, without dimension
+  lines, arrows, text or centre lines sticking out. DrawCAD scales the model's projected
+  outline into exactly this box to overlay it on the drawing (`draw_views`), so a loose box
+  makes the overlay look wrong. Measure it on the page image you read (pixels of that image,
+  origin top left).
 - Section views (A-A) and detail views (Z, scale 5:1) carry their own scale. Hatching marks
   cut material. Hidden lines (dashed) show internal features: holes, pockets.
 

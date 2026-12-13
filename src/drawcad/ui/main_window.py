@@ -197,9 +197,10 @@ class MainWindow(QMainWindow):
             "verifying",
             "repairing",
             "editing",
+            "reviewing",
         ):
             project.update_meta(state="stopped")
-        screen = ProjectScreen(project, self.workflow, bridge)
+        screen = ProjectScreen(project, self.workflow, bridge, self.settings)
         screen.back_requested.connect(self.show_start)
         if self.project_screen is not None:
             self.stack.removeWidget(self.project_screen)

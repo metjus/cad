@@ -30,6 +30,8 @@ class AppSettings:
     build_timeout_s: float = 60.0
     recent_projects: list[str] = field(default_factory=list)
     check_updates: bool = True
+    independent_review: bool = False
+    live_preview: bool = True
     skipped_version: str | None = None
 
     @classmethod

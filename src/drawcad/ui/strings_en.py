@@ -39,6 +39,7 @@ STATE_TEXT = {
     "repairing": "Claude is fixing verification errors",
     "done": "Model verified",
     "editing": "Claude is changing the model",
+    "reviewing": "Independent check against the drawing",
     "stopped": "Stopped",
     "failed": "Something went wrong",
 }
@@ -83,7 +84,10 @@ SOURCE_TEXT = {
     "estimated": "Estimated",
     "missing": "Missing",
 }
-LEGEND = "Orange: estimated values. Red: out of limit."
+LEGEND = (
+    "Orange: estimated values. Red: out of limit. Double-click a value in the Drawing "
+    "column to change it (bold rows drive the model)."
+)
 EXPORT_TITLE = "Export"
 EXPORT_STEP = "Export STEP"
 EXPORT_STL = "Export STL"
@@ -119,6 +123,9 @@ TOOL_TEXT = {
     "verify": "Verifying all dimensions",
     "measure": "Measuring the model",
     "lookup_standard": "Looking up a standard value ({table})",
+    "draw_views": "Comparing the model with the drawing views",
+    "render_views": "Looking at the model",
+    "report_review": "Writing the check result",
     "Read": "Reading {file}",
     "Skill": "Loading guide: {skill}",
 }
@@ -142,3 +149,27 @@ UPDATE_NONE = "DrawCAD {current} is up to date."
 UPDATE_CHECK = "Check for updates"
 UPDATE_CHECKING = "Checking for updates..."
 VERSION_LABEL = "DrawCAD {version}"
+
+# --- phase 2: changes, comparison, review ---
+APPLY_CHANGES = "Apply changes"
+DISCARD_CHANGES = "Discard"
+CHANGES_PENDING = "{n} changed value(s). Apply to rebuild and verify the model (no Claude needed)."
+NOT_A_NUMBER = "{dim}: enter a number"
+CHAT_TITLE = "Ask Claude for a change"
+CHAT_PLACEHOLDER = (
+    "Describe the change, e.g. 'add a 1 mm chamfer on all outer edges' or "
+    "'the pocket is on the other side'"
+)
+CHAT_SEND = "Send"
+FIX_WITH_CLAUDE = "Fix with Claude"
+COMPARE_DRAWING = "Compare with drawing"
+COMPARE_TITLE = "Model over the drawing"
+COMPARE_HELP = (
+    "Red: visible edges of the model. Blue dashed: hidden edges. Drawn over the drawing "
+    "(faded). Lines of the drawing without a red line on them show a difference."
+)
+COMPARE_RUNNING = "Drawing the views..."
+COMPARE_NONE = "There are no drawing views with a marked region to compare."
+RUN_REVIEW = "Independent check"
+AUTO_REVIEW = "Independent check after every model (uses more of your Claude limit)"
+LIVE_PREVIEW = "Live preview"

@@ -25,6 +25,7 @@ class BuildRequest:
     brep: bool = False
     exports: list[tuple[str, str, Path]] = field(default_factory=list)  # (format, quality, path)
     measure: list[dict] | None = None  # measurement specs, see drawcad.cad.measure
+    views: list[dict] | None = None  # 2D view specs, see drawcad.cad.drawviews
     timeout_s: float = DEFAULT_TIMEOUT_S
 
 
@@ -69,6 +70,11 @@ def build_command(req: BuildRequest, python: str | None = None) -> list[str]:
         req.out_dir.mkdir(parents=True, exist_ok=True)
         measure_file.write_text(json.dumps(req.measure, indent=2), encoding="utf-8")
         cmd += ["--measure", str(measure_file)]
+    if req.views:
+        views_file = req.out_dir / "views.json"
+        req.out_dir.mkdir(parents=True, exist_ok=True)
+        views_file.write_text(json.dumps(req.views, indent=2), encoding="utf-8")
+        cmd += ["--views", str(views_file)]
     if req.mesh:
         cmd.append("--mesh")
     if req.brep:

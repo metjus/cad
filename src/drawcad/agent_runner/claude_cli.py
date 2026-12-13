@@ -48,7 +48,14 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 PROMPTS_DIR = PACKAGE_DIR / "prompts"
 KNOWLEDGE_DIR = PACKAGE_DIR.parent / "agent_knowledge"
 
-DEFAULT_MAX_TURNS = {"analysis": 40, "estimate": 30, "model": 150, "repair": 80, "edit": 80}
+DEFAULT_MAX_TURNS = {
+    "analysis": 40,
+    "estimate": 30,
+    "model": 150,
+    "repair": 80,
+    "edit": 80,
+    "review": 30,
+}
 
 
 @dataclass
