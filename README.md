@@ -58,3 +58,14 @@ See `tests/fixtures/bracket/model.py`. Rules:
   and `# === END PARAMETERS ===`, tagged with their dimension id, e.g. `# [D4]`
 - `build()` returns the part
 - `CHECKS` tells the verifier where to measure each dimension of `analysis.json`
+
+## Updates and releases
+
+Installed copies of DrawCAD check GitHub Releases at start-up (and on "Check for updates"
+in the status bar). When a newer version exists, a bar offers "Update now": the app
+downloads the installer, checks its SHA-256, closes, installs over the current version
+and starts again. Projects and settings are kept.
+
+To publish a version: raise `__version__` in `src/drawcad/__init__.py`, merge, then push
+the tag `vX.Y.Z` (it must match). The "Windows installer" workflow builds the installer
+and creates the release.

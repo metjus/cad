@@ -1,5 +1,7 @@
 name: Windows installer
 
+# Pull requests that touch packaging: build and upload the installer as an artifact.
+# Tag vX.Y.Z: build it and publish a GitHub Release, which installed apps update from.
 on:
   workflow_dispatch:
   push:
@@ -9,6 +11,11 @@ on:
       - "packaging/**"
       - ".github/workflows/installer.yml"
       - "pyproject.toml"
+      - "src/drawcad/__init__.py"
+      - "src/drawcad/app/updater.py"
+
+permissions:
+  contents: write
 
 jobs:
   installer:
@@ -16,6 +23,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+      - name: Check tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path src\drawcad\__init__.py -Pattern '^__version__ = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} does not match __version__ $v" }
       - name: Install Inno Setup
         shell: pwsh
         run: |
@@ -28,5 +41,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: DrawCAD-Setup
-          path: build/windows/DrawCAD-Setup-*.exe
+          path: |
+            build/windows/DrawCAD-Setup-*.exe
+            build/windows/DrawCAD-Setup-*.exe.sha256
           if-no-files-found: error
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" build/windows/DrawCAD-Setup-*.exe build/windows/DrawCAD-Setup-*.exe.sha256 `
+            --repo "${{ github.repository }}" --title "DrawCAD ${{ github.ref_name }}" --generate-notes

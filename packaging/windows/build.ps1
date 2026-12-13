@@ -16,7 +16,7 @@ $build = Join-Path $root "build\windows"
 $stage = Join-Path $build "stage"
 
 if (-not $Version) {
-    $Version = (Select-String -Path "$root\pyproject.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+    $Version = (Select-String -Path "$root\src\drawcad\__init__.py" -Pattern '^__version__ = "(.+)"').Matches[0].Groups[1].Value
 }
 Write-Host "Building DrawCAD $Version"
 
@@ -46,6 +46,9 @@ $result = Get-Content "$build\smoke\result.json" | ConvertFrom-Json
 if (-not $result.ok) { throw "worker smoke test failed: $($result.error)" }
 Write-Host "worker smoke test ok"
 
+# marks this runtime as an installed DrawCAD (enables the update check)
+Set-Content -Path "$stage\runtime\DRAWCAD_INSTALLED" -Value $Version -Encoding ascii
+
 # 4. Installer
 $iscc = @(
     "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
@@ -55,4 +58,8 @@ $iscc = @(
 if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found" }
 & $iscc "/DAppVersion=$Version" "/DStageDir=$stage" "/DSourceRoot=$root" "/O$build" "$PSScriptRoot\drawcad.iss"
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-Write-Host "Done: $build\DrawCAD-Setup-$Version.exe"
+$exe = "$build\DrawCAD-Setup-$Version.exe"
+$hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
+Set-Content -Path "$exe.sha256" -Value "$hash  DrawCAD-Setup-$Version.exe" -Encoding ascii
+Write-Host "Done: $exe"
+

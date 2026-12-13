@@ -1,6 +1,6 @@
 [project]
 name = "drawcad"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Windows desktop app: engineering drawing to parametric build123d model using local Claude Code"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -23,12 +23,16 @@ dev = [
     "mcp>=2.3,<3",
     "PyMuPDF>=1.25",
     "PySide6-Essentials>=6.8",
+    "vtk>=9.4",
     "ruff>=0.8",
 ]
 
 [build-system]
 requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/drawcad/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/drawcad", "src/drawcad_kit"]
