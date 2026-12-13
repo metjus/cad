@@ -1,6 +1,6 @@
 # DrawCAD – návrh architektúry
 
-Stav: **návrh na schválenie** (bez kódu). Dátum: 13. 12. 2026.
+Stav: **návrh na schválenie** (bez kódu). Otázky z kap. 17 zodpovedané 13. 12. 2026. Dátum: 13. 12. 2026.
 Overené voči dokumentácii Claude Code CLI (code.claude.com/docs, december 2026) a build123d 0.14.0.
 
 Obsah:
@@ -88,7 +88,7 @@ Moduly:
 
 | Modul | Zodpovednosť |
 |---|---|
-| `ui` | Okná, obrazovky (úvod, analýza, chýbajúce údaje, modelovanie, výsledok, export), tabuľka rozmerov, log krokov, chat. Všetky texty v `strings_sk.py`. Žiadne emoji. |
+| `ui` | Okná, obrazovky (úvod, analýza, chýbajúce údaje, modelovanie, výsledok, export), tabuľka rozmerov, log krokov, chat. Jazyk UI: angličtina, všetky texty v `strings_en.py`. Žiadne emoji. |
 | `core` | Stavový automat priebehu práce, projekt na disku, verzie, Pydantic model `analysis.json`, nastavenia appky. |
 | `agent_runner` | Spustenie a ukončenie Claude Code, kontrola inštalácie a prihlásenia, parser `stream-json`, prompty pre jednotlivé fázy. Vymeniteľný. |
 | `agent_tools` | MCP server, ktorý Claude Code spúšťa ako svoj podproces. Nástroje na zápis analýzy a modelu, build, overenie, render. |
@@ -537,7 +537,7 @@ cad/
         main_window.py
         screens/               start, environment, analysis, missing, modeling, result, export
         widgets/               dimension_table, step_log, chat_panel, issue_card
-        strings_sk.py          všetky texty UI
+        strings_en.py          všetky texty UI (angličtina)
         style.qss
       core/
         workflow.py            stavový automat
@@ -609,9 +609,9 @@ Poradie práce vo fáze 1: (1) kostra repa, `cad` + `drawcad_kit` + overovač + 
 | Veľkosť inštalátora | prijateľné pre CAD; prípadne neskôr VTK bez nepotrebných modulov |
 | `--setting-sources project` nevylúči managed settings organizácie | to je v poriadku, iba sa prejaví v `permission_denials` |
 
-## 17. Otvorené otázky
+## 17. Rozhodnutia (13. 12. 2026)
 
-1. **Technológia**: súhlasíš s Python + PySide6 + VTK (kap. 2)?
-2. **Jazyk UI**: slovenčina, texty v jednom súbore kvôli neskoršiemu prekladu. Stačí?
-3. **Model Claude**: predvolene `opus` s `--effort high`, v nastaveniach prepínateľné na `sonnet` (šetrí limity predplatného). Súhlasíš?
-4. **Distribúcia**: bude appka len pre teba, alebo verejne? Ovplyvní to podpisovanie inštalátora a licenčný prehľad.
+1. **Technológia**: Python + PySide6 + VTK podľa kap. 2 (voľbu nechal Matthew na návrh).
+2. **Jazyk UI**: angličtina (`strings_en.py`). Dokumentácia v repe ostáva po slovensky.
+3. **Model Claude**: predvolene `opus` s `--effort high`, v nastaveniach prepínateľné na `sonnet`.
+4. **Distribúcia**: zatiaľ iba osobné použitie. Inštalátor sa nepodpisuje (Windows SmartScreen pri prvom spustení zobrazí upozornenie, „More info“ → „Run anyway“); licenčný prehľad stačí základný.
