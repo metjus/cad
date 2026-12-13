@@ -127,3 +127,18 @@ RETRY_TEXT = (
     "Retrying in {seconds:.0f} s (attempt {attempt} of {max})."
 )
 TOOLS_FAILED = "The DrawCAD tools could not start inside Claude Code."
+
+# --- updates ---
+UPDATE_AVAILABLE = "DrawCAD {version} is available (you have {current})."
+UPDATE_NOW = "Update now"
+UPDATE_LATER = "Later"
+UPDATE_SKIP = "Skip this version"
+UPDATE_NOTES = "What's new"
+UPDATE_DOWNLOADING = "Downloading DrawCAD {version}... {percent}%"
+UPDATE_INSTALLING = "Installing DrawCAD {version}. DrawCAD will close and start again."
+UPDATE_BUSY = "Finish or stop the current run first, then update."
+UPDATE_FAILED = "Update failed: {error}"
+UPDATE_NONE = "DrawCAD {current} is up to date."
+UPDATE_CHECK = "Check for updates"
+UPDATE_CHECKING = "Checking for updates..."
+VERSION_LABEL = "DrawCAD {version}"

@@ -20,6 +20,9 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+; updates install over the running version: close DrawCAD first, do not restart Windows
+CloseApplications=force
+RestartApplications=no
 UninstallDisplayName=DrawCAD {#AppVersion}
 UninstallDisplayIcon={app}\runtime\pythonw.exe
 
@@ -40,6 +43,14 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Run]
 Filename: "{app}\runtime\pythonw.exe"; Parameters: "-I -m drawcad"; Description: "Start DrawCAD"; Flags: nowait postinstall skipifsilent
+; silent update started from inside DrawCAD (/relaunch=1): start the new version
+Filename: "{app}\runtime\pythonw.exe"; Parameters: "-I -m drawcad"; WorkingDir: "{userdocs}"; Flags: nowait; Check: ShouldRelaunch
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\runtime"
+
+[Code]
+function ShouldRelaunch(): Boolean;
+begin
+  Result := WizardSilent() and (ExpandConstant('{param:relaunch|0}') = '1');
+end;

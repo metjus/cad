@@ -29,6 +29,8 @@ class AppSettings:
     effort: str = "high"
     build_timeout_s: float = 60.0
     recent_projects: list[str] = field(default_factory=list)
+    check_updates: bool = True
+    skipped_version: str | None = None
 
     @classmethod
     def load(cls, path: Path | None = None) -> AppSettings:
