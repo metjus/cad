@@ -66,6 +66,6 @@ in the status bar). When a newer version exists, a bar offers "Update now": the 
 downloads the installer, checks its SHA-256, closes, installs over the current version
 and starts again. Projects and settings are kept.
 
-To publish a version: raise `__version__` in `src/drawcad/__init__.py`, merge, then push
-the tag `vX.Y.Z` (it must match). The "Windows installer" workflow builds the installer
-and creates the release.
+To publish a version: raise `__version__` in `src/drawcad/__init__.py` and merge. Then
+run the "Windows installer" workflow on `main` with "release" ticked (or push the tag
+`vX.Y.Z`, which must match). It builds the installer and creates the release.
