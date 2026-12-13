@@ -49,6 +49,7 @@ PROMPTS_DIR = PACKAGE_DIR / "prompts"
 KNOWLEDGE_DIR = PACKAGE_DIR.parent / "agent_knowledge"
 
 DEFAULT_MAX_TURNS = {
+    "transcribe": 60,
     "analysis": 40,
     "estimate": 30,
     "model": 150,

@@ -94,3 +94,12 @@ def test_draw_views_returns_images(tmp_path, bracket_dir):
     assert not result.is_error
     assert result.content[0].type == "text" and "120.000 x 40.000" in result.content[0].text
     assert result.content[1].type == "image" and result.content[1].mime_type == "image/png"
+
+
+def test_transcribe_phase_tools(tmp_path):
+    project = Project.create(tmp_path, "srv", inputs=[])
+    names, _ = anyio.run(_session_call, project.root, "transcribe", [])
+    assert names == ["get_context", "write_transcription", "zoom_drawing"]
+    items = _session_call.schemas["write_transcription"]["properties"]["items"]
+    assert "certain" in items["items"]["properties"]
+    assert "confirmed_by_user" not in items["items"]["properties"]  # only the user sets it

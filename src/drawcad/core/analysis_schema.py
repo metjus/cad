@@ -271,13 +271,22 @@ def json_schema() -> str:
 
 
 def tool_json_schema() -> dict:
-    """The schema with every $ref inlined, for an MCP tool parameter.
+    """The analysis schema with every $ref inlined, for an MCP tool parameter.
 
     A tool's parameter schema is nested under the tool's input schema, where "#/$defs/..."
     would point to the wrong place, so the definitions are substituted in.
     """
-    schema = Analysis.model_json_schema()
+    return inline_refs(Analysis.model_json_schema())
+
+
+def inline_refs(schema: dict, drop: tuple[str, ...] = ()) -> dict:
+    """A JSON schema with its $defs substituted in; `drop` removes top-level properties."""
+    schema = dict(schema)
     defs = schema.pop("$defs", {})
+    if drop:
+        schema["properties"] = {
+            k: v for k, v in schema.get("properties", {}).items() if k not in drop
+        }
 
     def inline(node):
         if isinstance(node, dict):

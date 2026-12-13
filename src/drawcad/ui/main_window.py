@@ -24,6 +24,7 @@ from drawcad.agent_runner.environment import open_login_console
 from drawcad.app import updater
 from drawcad.app.settings import AppSettings
 from drawcad.core.project import Project
+from drawcad.core.quality import assess_inputs
 from drawcad.core.workflow import Workflow
 from drawcad.ui import strings_en as S
 from drawcad.ui.bridge import WorkflowBridge
@@ -179,11 +180,39 @@ class MainWindow(QMainWindow):
     # --- projects --------------------------------------------------------
 
     def create_project(self, name: str, files: list, note: str) -> None:
+        files = [Path(f) for f in files]
+        choice = self.ask_quality(files)
+        if choice == "cancel":
+            return
         parent = Path(self.settings.projects_dir)
         parent.mkdir(parents=True, exist_ok=True)
-        project = Project.create(parent, name, [Path(f) for f in files], note=note)
+        project = Project.create(parent, name, files, note=note)
         self.open_project(project.root)
-        self.workflow.start_analysis()
+        if choice == "redraw":
+            self.workflow.start_redraw()
+        else:
+            self.workflow.start_analysis()
+
+    def ask_quality(self, files: list[Path]) -> str:
+        """'analyse' when the drawing is fine or the user continues, 'redraw' or 'cancel'."""
+        problems = assess_inputs(files)
+        if not problems:
+            return "analyse"
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(S.QUALITY_TITLE)
+        box.setText(S.QUALITY_TEXT.format(problems="\n".join(f"- {p}" for p in problems[:8])))
+        redraw = box.addButton(S.QUALITY_REDRAW, QMessageBox.ButtonRole.AcceptRole)
+        cont = box.addButton(S.QUALITY_CONTINUE, QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(S.CANCEL, QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(redraw)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is redraw:
+            return "redraw"
+        if clicked is cont:
+            return "analyse"
+        return "cancel"
 
     def open_project(self, root: Path) -> None:
         project = Project(root)
@@ -202,6 +231,7 @@ class MainWindow(QMainWindow):
         )
         # a run that was interrupted (app closed) cannot continue: show it as stopped
         if project.load_meta().state in (
+            "transcribing",
             "analyzing",
             "estimating",
             "modeling",

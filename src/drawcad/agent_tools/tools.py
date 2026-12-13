@@ -28,7 +28,7 @@ from drawcad.core.analysis_schema import (
 from drawcad.core.project import Project
 from drawcad.core.versions import create_version, current_version
 
-PHASES = ("analysis", "estimate", "model", "repair", "edit", "review")
+PHASES = ("transcribe", "analysis", "estimate", "model", "repair", "edit", "review")
 
 _MODEL_TOOLS = (
     "get_context",
@@ -44,6 +44,7 @@ _MODEL_TOOLS = (
 )
 
 PHASE_TOOLS: dict[str, tuple[str, ...]] = {
+    "transcribe": ("get_context", "zoom_drawing", "write_transcription"),
     "analysis": ("get_context", "write_analysis", "zoom_drawing", "lookup_standard"),
     "estimate": ("get_context", "write_analysis", "zoom_drawing", "lookup_standard"),
     "model": _MODEL_TOOLS,
@@ -531,6 +532,50 @@ class ProjectTools:
         if zoom < 1:
             note += " The region is larger than can be shown sharply; zoom into a smaller one."
         return ToolOutput(note, [out])
+
+    # --- transcription of a poor drawing ---------------------------------
+
+    def write_transcription(self, items: list[dict]) -> ToolOutput:
+        """Validate and save transcription.json and draw the clean pages for checking."""
+        from drawcad.core.transcription import (
+            Transcription,
+            render_redrawn,
+            save_transcription,
+        )
+
+        if isinstance(items, str):
+            try:
+                items = json.loads(items)
+            except json.JSONDecodeError as exc:
+                raise ToolFailure(f"items is not valid JSON: {exc}") from exc
+        try:
+            parsed = Transcription.model_validate({"items": items})
+        except ValidationError as exc:
+            raise ToolFailure(
+                _validation_message(exc, {"items": items})
+                .replace("analysis.json", "the transcription")
+                .replace("write_analysis", "write_transcription")
+            ) from exc
+        pages = {p.name: p for p in self.project.input_images()}
+        for item in parsed.items:
+            page = pages.get(Path(item.page).name)
+            if page is None:
+                raise ToolFailure(f"{item.id}: page must be one of {', '.join(pages)}")
+            item.page = page.name
+        save_transcription(parsed, self.project.transcription_file)
+        images = []
+        for name, page in pages.items():
+            out = self.project.redrawn_dir / f"{page.stem}.png"
+            images.append(render_redrawn(page, parsed.for_page(name), out))
+        uncertain = [i.id for i in parsed.items if not i.certain]
+        text = (
+            f"Saved {len(parsed.items)} text items, {len(uncertain)} uncertain"
+            + (f" ({', '.join(uncertain[:30])})" if uncertain else "")
+            + ". The clean pages are attached: blue text is your reading typeset over the "
+            "original, red frames are uncertain items. Check that every blue text sits on its "
+            "original place and matches it; correct and call again if not."
+        )
+        return ToolOutput(text, images)
 
     # --- independent review ---------------------------------------------
 

@@ -25,7 +25,8 @@ from drawcad.agent_tools.tools import (
     project_from_path,
 )
 from drawcad.cad.standards import TABLES
-from drawcad.core.analysis_schema import tool_json_schema
+from drawcad.core.analysis_schema import inline_refs, tool_json_schema
+from drawcad.core.transcription import TextItem
 
 INSTRUCTIONS = (
     "Tools of the DrawCAD desktop app. All lengths are millimetres. Write analysis.json and "
@@ -34,6 +35,9 @@ INSTRUCTIONS = (
 
 
 ANALYSIS_SCHEMA = tool_json_schema()
+TRANSCRIPTION_ITEM_SCHEMA = inline_refs(
+    TextItem.model_json_schema(), drop=("confirmed_by_user", "unreadable")
+)
 
 
 def _guard(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -182,6 +186,27 @@ def create_server(tools: ProjectTools) -> MCPServer:
         ] = None,
     ) -> Any:
         return tools.render_views(views)
+
+    @register(
+        "write_transcription",
+        "Save every piece of text you read on the drawing with its place, and get back the "
+        "clean pages drawn from it. Mark an item certain only if every character is beyond "
+        "doubt; otherwise certain=false with the best reading, alternatives and a comment. "
+        "Call again with the full list to correct it.",
+    )
+    def write_transcription(
+        items: Annotated[
+            Any,
+            WithJsonSchema(
+                {
+                    "type": "array",
+                    "description": "All text items",
+                    "items": TRANSCRIPTION_ITEM_SCHEMA,
+                }
+            ),
+        ],
+    ) -> ToolOutput:
+        return tools.write_transcription(items)
 
     @register(
         "report_review",
