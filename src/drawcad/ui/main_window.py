@@ -62,6 +62,7 @@ class MainWindow(QMainWindow):
         self.update_bar.can_start = lambda: not (self.workflow and self.workflow.busy())
         self.update_bar.skipped.connect(self._skip_version)
         self.update_bar.install_requested.connect(self._install_update)
+        self.update_bar.restart_requested.connect(self._restart_after_update)
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -96,6 +97,8 @@ class MainWindow(QMainWindow):
             self.check_environment()
         else:
             self.stack.setCurrentWidget(self.start_screen)
+        if updater.is_installed_build():
+            updater.cleanup_old()
         if check_updates is None:
             check_updates = settings.check_updates and updater.is_installed_build()
         if check_updates:
@@ -131,6 +134,14 @@ class MainWindow(QMainWindow):
     def _skip_version(self, version: str) -> None:
         self.settings.skipped_version = version
         self.settings.save()
+
+    def _restart_after_update(self) -> None:
+        try:
+            updater.restart_app()
+        except OSError as exc:
+            self.update_bar._on_failed(str(exc))
+            return
+        QApplication.quit()
 
     def _install_update(self, installer: Path) -> None:
         try:

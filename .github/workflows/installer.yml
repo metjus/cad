@@ -50,6 +50,8 @@ jobs:
           path: |
             build/windows/DrawCAD-Setup-*.exe
             build/windows/DrawCAD-Setup-*.exe.sha256
+            build/windows/DrawCAD-update-*.json
+            build/windows/drawcad-*.whl
           if-no-files-found: error
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release
@@ -59,4 +61,5 @@ jobs:
         run: |
           $v = (Select-String -Path src\drawcad\__init__.py -Pattern '^__version__ = "(.+)"').Matches[0].Groups[1].Value
           gh release create "v$v" build/windows/DrawCAD-Setup-*.exe build/windows/DrawCAD-Setup-*.exe.sha256 `
+            build/windows/DrawCAD-update-*.json build/windows/drawcad-*.whl `
             --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "DrawCAD v$v" --generate-notes

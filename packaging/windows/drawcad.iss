@@ -20,6 +20,11 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+; a new version installs over the old one: same folder, no questions asked again
+UsePreviousAppDir=yes
+UsePreviousTasks=yes
+DisableDirPage=auto
+DisableReadyPage=yes
 ; updates install over the running version: close DrawCAD first, do not restart Windows
 CloseApplications=force
 RestartApplications=no
@@ -50,7 +55,18 @@ Filename: "{app}\runtime\pythonw.exe"; Parameters: "-I -m drawcad"; WorkingDir: 
 Type: filesandordirs; Name: "{app}\runtime"
 
 [Code]
+function IsUpgrade(): Boolean;
+begin
+  Result := RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F0B5C1E-7D2A-4C8E-9B61-3E0D4A7C2F15}_is1');
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  // an update keeps the earlier choices (folder, desktop shortcut)
+  Result := IsUpgrade() and (PageID = wpSelectTasks);
+end;
+
 function ShouldRelaunch(): Boolean;
 begin
-  Result := WizardSilent() and (ExpandConstant('{param:relaunch|0}') = '1');
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
 end;

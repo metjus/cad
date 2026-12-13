@@ -70,3 +70,96 @@ def test_download_checks_hash(tmp_path):
     with pytest.raises(updater.UpdateError, match="checksum"):
         updater.download(info, tmp_path / "bad", opener=_opener(payload, "0" * 64))
     assert not list((tmp_path / "bad").iterdir())
+
+
+def _release_with_patch(version="0.4.0"):
+    rel = _release(version)
+    rel["assets"] += [
+        {
+            "name": f"DrawCAD-update-{version}.json",
+            "size": 200,
+            "browser_download_url": "https://x/manifest.json",
+        },
+        {
+            "name": f"drawcad-{version}-py3-none-any.whl",
+            "size": 1000,
+            "browser_download_url": "https://x/drawcad.whl",
+        },
+    ]
+    return rel
+
+
+def test_quick_update_needs_the_same_runtime():
+    manifest = {
+        "version": "0.4.0",
+        "wheel": "drawcad-0.4.0-py3-none-any.whl",
+        "wheel_sha256": "AB" * 32,
+        "runtime": updater.runtime_fingerprint(),
+    }
+
+    def fetch(url):
+        return manifest if url.endswith("manifest.json") else _release_with_patch()
+
+    info = updater.check_for_update("0.3.0", fetch=fetch)
+    assert info.patch is not None and info.patch.wheel_sha256 == "ab" * 32
+    assert info.quick()
+    assert not info.quick(fingerprint="other libraries")
+
+    manifest["runtime"] = "different"
+    assert not updater.check_for_update("0.3.0", fetch=fetch).quick()
+
+
+def test_missing_manifest_falls_back_to_the_installer():
+    def fetch(url):
+        if url.endswith("manifest.json"):
+            raise OSError("404")
+        return _release_with_patch()
+
+    info = updater.check_for_update("0.3.0", fetch=fetch)
+    assert info is not None and info.patch is None and not info.quick()
+
+
+def _wheel(path, version, marker):
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("drawcad/__init__.py", f'__version__ = "{version}"\n')
+        zf.writestr("drawcad/app/new_module.py", f"MARK = {marker!r}\n")
+        zf.writestr("drawcad_kit/__init__.py", "")
+        zf.writestr(f"drawcad-{version}.dist-info/METADATA", f"Name: drawcad\nVersion: {version}\n")
+    return path
+
+
+def test_apply_patch_swaps_the_packages(tmp_path):
+    site = tmp_path / "site-packages"
+    (site / "drawcad" / "app").mkdir(parents=True)
+    (site / "drawcad" / "__init__.py").write_text('__version__ = "0.3.0"\n')
+    (site / "drawcad" / "app" / "stale.py").write_text("")
+    (site / "drawcad_kit").mkdir()
+    (site / "drawcad_kit" / "__init__.py").write_text("")
+    (site / "drawcad-0.3.0.dist-info").mkdir()
+    (site / "numpy").mkdir()  # other packages stay untouched
+
+    updater.apply_patch(_wheel(tmp_path / "new.whl", "0.4.0", "new"), site)
+
+    assert '"0.4.0"' in (site / "drawcad" / "__init__.py").read_text()
+    assert (site / "drawcad" / "app" / "new_module.py").exists()
+    assert not (site / "drawcad" / "app" / "stale.py").exists()
+    assert not (site / "drawcad-0.3.0.dist-info").exists()
+    assert (site / "drawcad-0.4.0.dist-info").exists() and (site / "numpy").exists()
+    updater.cleanup_old(site)
+    assert not list(site.glob("*.drawcad-old*"))
+
+
+def test_apply_patch_rejects_a_bad_package(tmp_path):
+    import zipfile
+
+    site = tmp_path / "site-packages"
+    (site / "drawcad").mkdir(parents=True)
+    (site / "drawcad" / "__init__.py").write_text("old")
+    bad = tmp_path / "bad.whl"
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("something/else.py", "")
+    with pytest.raises(updater.UpdateError, match="does not contain"):
+        updater.apply_patch(bad, site)
+    assert (site / "drawcad" / "__init__.py").read_text() == "old"

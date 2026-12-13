@@ -142,7 +142,11 @@ UPDATE_LATER = "Later"
 UPDATE_SKIP = "Skip this version"
 UPDATE_NOTES = "What's new"
 UPDATE_DOWNLOADING = "Downloading DrawCAD {version}... {percent}%"
-UPDATE_INSTALLING = "Installing DrawCAD {version}. DrawCAD will close and start again."
+UPDATE_INSTALLING = (
+    "Installing DrawCAD {version}. DrawCAD closes now, the installer shows its progress "
+    "and starts DrawCAD again."
+)
+UPDATE_RESTARTING = "DrawCAD {version} is installed. Restarting..."
 UPDATE_BUSY = "Finish or stop the current run first, then update."
 UPDATE_FAILED = "Update failed: {error}"
 UPDATE_NONE = "DrawCAD {current} is up to date."

@@ -61,5 +61,18 @@ if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 $exe = "$build\DrawCAD-Setup-$Version.exe"
 $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
 Set-Content -Path "$exe.sha256" -Value "$hash  DrawCAD-Setup-$Version.exe" -Encoding ascii
+
+# 5. Quick update: DrawCAD's own wheel plus the fingerprint of the bundled libraries.
+#    An installed app with the same fingerprint only swaps its code (see drawcad/app/updater.py).
+Copy-Item $wheel.FullName $build
+$fingerprint = (& $python -I -m drawcad.app.updater --fingerprint).Trim()
+if ($LASTEXITCODE -ne 0 -or -not $fingerprint) { throw "runtime fingerprint failed" }
+$manifest = [ordered]@{
+    version      = $Version
+    wheel        = $wheel.Name
+    wheel_sha256 = (Get-FileHash -Algorithm SHA256 $wheel.FullName).Hash.ToLower()
+    runtime      = $fingerprint
+}
+$manifest | ConvertTo-Json | Set-Content -Path "$build\DrawCAD-update-$Version.json" -Encoding utf8
 Write-Host "Done: $exe"
 
