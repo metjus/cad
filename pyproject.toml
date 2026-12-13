@@ -1,0 +1,48 @@
+[project]
+name = "drawcad"
+version = "0.1.0"
+description = "Windows desktop app: engineering drawing to parametric build123d model using local Claude Code"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = { text = "Proprietary - personal use" }
+dependencies = [
+    "build123d==0.14.0",
+    "pydantic>=2.10,<3",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+app = [
+    "PySide6-Essentials>=6.8",
+    "vtk>=9.4",
+    "PyMuPDF>=1.25",
+    "mcp>=2.3,<3",
+]
+dev = [
+    "pytest>=8",
+    "mcp>=2.3,<3",
+    "PyMuPDF>=1.25",
+    "PySide6-Essentials>=6.8",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/drawcad", "src/drawcad_kit"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+extend-exclude = ["tests/fixtures"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+ignore = ["F403", "F405", "SIM117"]

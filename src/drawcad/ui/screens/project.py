@@ -1,0 +1,344 @@
+"""Project screen: step log, 3D viewer, missing data, dimension table, export."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from drawcad.core.analysis_schema import Analysis, load_analysis
+from drawcad.core.project import Project
+from drawcad.core.versions import current_version, get_version
+from drawcad.core.workflow import Workflow, WorkflowBusy
+from drawcad.ui import strings_en as S
+from drawcad.ui.bridge import WorkflowBridge
+from drawcad.ui.widgets.dimension_table import DimensionTable
+from drawcad.ui.widgets.issue_card import IssueCard
+from drawcad.ui.widgets.step_log import StepLog
+from drawcad.viewer.view_widget import ModelViewer
+
+RUNNING = {"analyzing", "estimating", "modeling", "verifying", "repairing", "editing"}
+PAGE_NONE, PAGE_MISSING, PAGE_ACTIONS = range(3)
+
+
+def open_in_explorer(path: Path) -> None:
+    if sys.platform == "win32":
+        os.startfile(path)  # noqa: S606
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
+class ProjectScreen(QWidget):
+    back_requested = Signal()
+    _export_done = Signal(object, str)
+
+    def __init__(self, project: Project, workflow: Workflow, bridge: WorkflowBridge, parent=None):
+        super().__init__(parent)
+        self.project = project
+        self.workflow = workflow
+        self.bridge = bridge
+        self._cards: list[IssueCard] = []
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._build_header())
+
+        splitter = QSplitter()
+        self.log = StepLog()
+        log_box = QFrame()
+        lb = QVBoxLayout(log_box)
+        lb.setContentsMargins(8, 8, 4, 8)
+        h = QLabel(S.LOG_TITLE)
+        h.setObjectName("h2")
+        lb.addWidget(h)
+        lb.addWidget(self.log, 1)
+        splitter.addWidget(log_box)
+        self.viewer = ModelViewer()
+        splitter.addWidget(self.viewer)
+        splitter.addWidget(self._build_side())
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 5)
+        splitter.setStretchFactor(2, 4)
+        splitter.setSizes([300, 760, 560])
+        root.addWidget(splitter, 1)
+
+        bridge.state_changed.connect(self._on_state)
+        bridge.log.connect(self.log.add)
+        bridge.version_built.connect(self._on_version_built)
+        bridge.result.connect(lambda _r: self._refresh_table())
+        self._export_done.connect(self._on_export_done)
+        self.refresh()
+
+    # --- layout ----------------------------------------------------------
+
+    def _build_header(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("header")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(12, 8, 12, 8)
+        back = QPushButton(S.BACK_HOME)
+        back.clicked.connect(self.back_requested)
+        row.addWidget(back)
+        self.title = QLabel(self.project.load_meta().name)
+        self.title.setObjectName("h2")
+        row.addWidget(self.title)
+        self.state_label = QLabel("")
+        self.state_label.setObjectName("stateLabel")
+        row.addWidget(self.state_label, 1)
+        self.cancel_button = QPushButton(S.CANCEL)
+        self.cancel_button.clicked.connect(self.workflow.cancel)
+        row.addWidget(self.cancel_button)
+        folder = QPushButton(S.OPEN_FOLDER)
+        folder.clicked.connect(lambda: open_in_explorer(self.project.root))
+        row.addWidget(folder)
+        return bar
+
+    def _build_side(self) -> QWidget:
+        side = QWidget()
+        col = QVBoxLayout(side)
+        col.setContentsMargins(4, 8, 8, 8)
+        self.state_message = QLabel("")
+        self.state_message.setWordWrap(True)
+        self.state_message.setObjectName("stateMessage")
+        col.addWidget(self.state_message)
+
+        self.pages = QStackedWidget()
+        self.pages.addWidget(QWidget())
+        self.pages.addWidget(self._build_missing_page())
+        self.pages.addWidget(self._build_actions_page())
+        col.addWidget(self.pages)
+
+        self.table_box = QGroupBox(S.TABLE_TITLE)
+        tb = QVBoxLayout(self.table_box)
+        self.table = DimensionTable()
+        tb.addWidget(self.table)
+        legend = QLabel(S.LEGEND)
+        legend.setObjectName("muted")
+        tb.addWidget(legend)
+        col.addWidget(self.table_box, 1)
+
+        self.export_box = QGroupBox(S.EXPORT_TITLE)
+        eb = QHBoxLayout(self.export_box)
+        step = QPushButton(S.EXPORT_STEP)
+        step.clicked.connect(lambda: self._export("step"))
+        eb.addWidget(step)
+        eb.addSpacing(12)
+        eb.addWidget(QLabel(S.EXPORT_QUALITY))
+        self.quality = QComboBox()
+        for key, label in S.EXPORT_QUALITIES.items():
+            self.quality.addItem(label, key)
+        self.quality.setCurrentIndex(1)
+        eb.addWidget(self.quality)
+        stl = QPushButton(S.EXPORT_STL)
+        stl.clicked.connect(lambda: self._export("stl"))
+        eb.addWidget(stl)
+        eb.addStretch(1)
+        col.addWidget(self.export_box)
+        return side
+
+    def _build_missing_page(self) -> QWidget:
+        page = QWidget()
+        col = QVBoxLayout(page)
+        col.setContentsMargins(0, 0, 0, 0)
+        title = QLabel(S.MISSING_TITLE)
+        title.setObjectName("h2")
+        col.addWidget(title)
+        intro = QLabel(S.MISSING_INTRO)
+        intro.setWordWrap(True)
+        col.addWidget(intro)
+        self.cards_host = QWidget()
+        self.cards_layout = QVBoxLayout(self.cards_host)
+        self.cards_layout.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.cards_host)
+        scroll.setMinimumHeight(220)
+        col.addWidget(scroll, 1)
+        self.missing_error = QLabel("")
+        self.missing_error.setObjectName("error")
+        col.addWidget(self.missing_error)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        est = QPushButton(S.MISSING_ESTIMATE_RUN)
+        est.clicked.connect(self._estimate_selected)
+        cont = QPushButton(S.MISSING_CONTINUE)
+        cont.setObjectName("primary")
+        cont.clicked.connect(self._continue)
+        row.addWidget(est)
+        row.addWidget(cont)
+        col.addLayout(row)
+        return page
+
+    def _build_actions_page(self) -> QWidget:
+        page = QWidget()
+        row = QHBoxLayout(page)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.retry_analysis = QPushButton(S.RETRY_ANALYSIS)
+        self.retry_analysis.clicked.connect(lambda: self._safe(self.workflow.start_analysis))
+        self.retry_model = QPushButton(S.RETRY_MODEL)
+        self.retry_model.setObjectName("primary")
+        self.retry_model.clicked.connect(lambda: self._safe(self.workflow.start_modeling))
+        row.addStretch(1)
+        row.addWidget(self.retry_analysis)
+        row.addWidget(self.retry_model)
+        return page
+
+    # --- state -----------------------------------------------------------
+
+    def _analysis(self) -> Analysis | None:
+        try:
+            return load_analysis(self.project.analysis_file)
+        except (OSError, ValueError):
+            return None
+
+    def refresh(self) -> None:
+        meta = self.project.load_meta()
+        self._on_state(meta.state, "")
+        version = current_version(self.project)
+        if version and (version.path / "mesh.npz").exists():
+            self._on_version_built(version.number, True)
+        self._refresh_table()
+
+    def _on_state(self, state: str, message: str) -> None:
+        self.state_label.setText(S.STATE_TEXT.get(state, state))
+        self.state_message.setText(message)
+        running = state in RUNNING
+        self.cancel_button.setVisible(running)
+        if state == "needs_input":
+            self._show_issues()
+            self.pages.setCurrentIndex(PAGE_MISSING)
+        elif state in ("failed", "stopped"):
+            analysis = self._analysis()
+            self.retry_model.setVisible(bool(analysis and analysis.is_ready_for_modeling()))
+            self.pages.setCurrentIndex(PAGE_ACTIONS)
+        else:
+            self.pages.setCurrentIndex(PAGE_NONE)
+        self.pages.setVisible(self.pages.currentIndex() != PAGE_NONE)
+        self.export_box.setEnabled(state == "done")
+        self._refresh_table()
+
+    def _refresh_table(self) -> None:
+        analysis = self._analysis()
+        self.table_box.setVisible(analysis is not None)
+        if analysis is None:
+            return
+        version = current_version(self.project)
+        result = version.result() if version else None
+        rows = (result or {}).get("verify", {}) or {}
+        self.table.show_analysis(analysis, rows.get("rows"))
+
+    def _on_version_built(self, number: int, ok: bool) -> None:
+        try:
+            version = get_version(self.project, number)
+        except KeyError:
+            return
+        analysis = self._analysis()
+        estimated: set[str] = set()
+        failed: set[str] = set()
+        if analysis:
+            estimated = {
+                d.belongs_to
+                for d in analysis.dimensions
+                if d.source == "estimated" and d.belongs_to
+            }
+            result = version.result() or {}
+            for row in (result.get("verify") or {}).get("rows", []):
+                if row["status"] == "fail":
+                    dim = next((d for d in analysis.dimensions if d.id == row["dim"]), None)
+                    if dim and dim.belongs_to:
+                        failed.add(dim.belongs_to)
+        self.viewer.show_version(version.path, estimated, failed)
+        self._refresh_table()
+
+    # --- missing data ----------------------------------------------------
+
+    def _show_issues(self) -> None:
+        while self.cards_layout.count():
+            item = self.cards_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self._cards = []
+        analysis = self._analysis()
+        if analysis is None:
+            return
+        dims = {d.id: d for d in analysis.dimensions}
+        for issue in analysis.blocking_issues():
+            card = IssueCard(issue, dims.get(issue.dimension or ""))
+            self._cards.append(card)
+            self.cards_layout.addWidget(card)
+        warnings = [i for i in analysis.issues if i.severity == "warning"]
+        if warnings:
+            label = QLabel(S.WARNINGS_TITLE + ":\n" + "\n".join(f"- {w.message}" for w in warnings))
+            label.setWordWrap(True)
+            label.setObjectName("muted")
+            self.cards_layout.addWidget(label)
+        self.cards_layout.addStretch(1)
+        self.missing_error.setText("")
+
+    def _estimate_selected(self) -> None:
+        ids = [c.issue.id for c in self._cards if c.wants_estimate()]
+        if not ids:
+            self.missing_error.setText(S.MISSING_NEED_ANSWER)
+            return
+        self._safe(lambda: self.workflow.request_estimates(ids))
+
+    def _continue(self) -> None:
+        if any(c.wants_estimate() for c in self._cards):
+            self.missing_error.setText(S.MISSING_NEED_ESTIMATES)
+            return
+        answers = {c.issue.id: c.resolution() for c in self._cards}
+        if any(v is None for v in answers.values()):
+            self.missing_error.setText(S.MISSING_NEED_ANSWER)
+            return
+        self._safe(lambda: self.workflow.resolve(answers))
+
+    def _safe(self, action) -> None:
+        try:
+            action()
+        except (WorkflowBusy, ValueError) as exc:
+            self.log.add(str(exc), "error")
+
+    # --- export ----------------------------------------------------------
+
+    def _export(self, fmt: str) -> None:
+        version = current_version(self.project)
+        if version is None:
+            return
+        quality = self.quality.currentData()
+        default = self.project.exports_dir / f"{self.project.root.name}-v{version.name}.{fmt}"
+        path, _ = QFileDialog.getSaveFileName(self, S.SAVE_AS, str(default), f"*.{fmt}")
+        if not path:
+            return
+
+        def run() -> None:
+            result = self.workflow.export(fmt, quality, Path(path))
+            self._export_done.emit(result, path)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_export_done(self, result, path: str) -> None:
+        if result.ok:
+            self.log.add(S.EXPORT_DONE.format(path=path), "result")
+        else:
+            self.log.add(S.EXPORT_FAILED.format(error=result.error), "error")

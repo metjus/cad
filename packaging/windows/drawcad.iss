@@ -1,0 +1,45 @@
+; Inno Setup script for DrawCAD. Built by build.ps1, which passes
+; AppVersion, StageDir (runtime with DrawCAD installed) and SourceRoot.
+
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+
+[Setup]
+AppId={{6F0B5C1E-7D2A-4C8E-9B61-3E0D4A7C2F15}
+AppName=DrawCAD
+AppVersion={#AppVersion}
+AppPublisher=DrawCAD
+DefaultDirName={localappdata}\Programs\DrawCAD
+DefaultGroupName=DrawCAD
+PrivilegesRequired=lowest
+DisableProgramGroupPage=yes
+OutputBaseFilename=DrawCAD-Setup-{#AppVersion}
+Compression=lzma2/max
+SolidCompression=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+WizardStyle=modern
+UninstallDisplayName=DrawCAD {#AppVersion}
+UninstallDisplayIcon={app}\runtime\pythonw.exe
+
+[Files]
+Source: "{#StageDir}\runtime\*"; DestDir: "{app}\runtime"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#SourceRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+; a new version replaces the old runtime completely
+Type: filesandordirs; Name: "{app}\runtime"
+
+[Icons]
+Name: "{group}\DrawCAD"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-I -m drawcad"; WorkingDir: "{userdocs}"
+Name: "{userdesktop}\DrawCAD"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-I -m drawcad"; WorkingDir: "{userdocs}"; Tasks: desktopicon
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+[Run]
+Filename: "{app}\runtime\pythonw.exe"; Parameters: "-I -m drawcad"; Description: "Start DrawCAD"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\runtime"

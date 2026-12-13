@@ -1,0 +1,29 @@
+QWidget { font-family: "Segoe UI", "Inter", sans-serif; font-size: 10pt; color: #1f2933; }
+QMainWindow, QStackedWidget > QWidget { background: #eef1f4; }
+QFrame#card { background: #ffffff; border: 1px solid #d9dee4; border-radius: 8px; }
+QFrame#header { background: #ffffff; border-bottom: 1px solid #d9dee4; }
+QLabel#h1 { font-size: 18pt; font-weight: 600; }
+QLabel#h2 { font-size: 12pt; font-weight: 600; }
+QLabel#muted, QLabel#issueSub { color: #5b6573; }
+QLabel#error { color: #b3261e; }
+QLabel#stateLabel { color: #3b6ea5; font-weight: 600; padding-left: 12px; }
+QLabel#stateMessage { color: #5b6573; }
+QLabel#viewerEmpty { color: #7b8794; background: #f5f7f9; }
+QLabel#issueMessage { font-weight: 600; }
+QLabel#issueEstimate { color: #9a5b13; }
+QLabel#measureLabel { color: #1f4d8f; font-family: "Consolas", monospace; }
+QFrame#issueCard { background: #ffffff; border: 1px solid #e2c49b; border-radius: 6px; }
+QWidget#viewerToolbar { background: #ffffff; border-bottom: 1px solid #d9dee4; }
+QPushButton { background: #ffffff; border: 1px solid #c4cbd3; border-radius: 5px; padding: 5px 12px; }
+QPushButton:hover { background: #f2f5f8; }
+QPushButton#primary { background: #2f6fb3; color: white; border-color: #2f6fb3; font-weight: 600; }
+QPushButton#primary:hover { background: #285f9a; }
+QPushButton:disabled { color: #9aa5b1; }
+QToolButton { border: 1px solid transparent; border-radius: 4px; padding: 3px 8px; }
+QToolButton:hover { background: #eef1f4; }
+QToolButton:checked { background: #dbe7f5; border-color: #9ab8dc; }
+QListWidget#stepLog { background: #ffffff; border: 1px solid #d9dee4; font-family: "Consolas", monospace; font-size: 9pt; }
+QGroupBox { background: #ffffff; border: 1px solid #d9dee4; border-radius: 6px; margin-top: 14px; padding-top: 6px; }
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; font-weight: 600; }
+QTableWidget { border: none; gridline-color: #e4e8ec; alternate-background-color: #f8fafb; }
+QHeaderView::section { background: #f2f5f8; border: none; border-bottom: 1px solid #d9dee4; padding: 4px 6px; font-weight: 600; }
