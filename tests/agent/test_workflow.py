@@ -294,3 +294,21 @@ def test_chat_edit_and_independent_review(project):
     assert "Make the pocket 32 mm wide." in edit_job.prompt
     assert "Box(32, 20," in project.model_file.read_text(encoding="utf-8")
     assert ("user", "Make the pocket 32 mm wide.") in rec.logs
+
+
+def test_fix_review_findings_with_one_click(project):
+    good = (FIXTURES / "model.py").read_text(encoding="utf-8")
+    claude, rec = EditingClaude([good]), Recorder()
+    wf = _finished_project(project, claude, rec, independent_review=True)
+    review = wf.review_findings()
+    assert review is not None and review["findings"][0]["description"] == "pocket looks wider"
+
+    wf.independent_review = False
+    wf.start_fix_review()
+    wf.wait(90)
+    assert wf.state == "done", rec.logs
+    job = claude.jobs[-1]
+    assert job.phase == "edit" and not job.new_session
+    assert "1. WARNING: pocket looks wider" in job.prompt and "zoom_drawing" in job.prompt
+    assert ("user", "Fix the findings of the check.") in rec.logs
+    assert wf.review_findings() is None  # the new version has not been checked yet

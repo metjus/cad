@@ -27,7 +27,7 @@ from drawcad.agent_runner.base import AgentEvent, AgentJob, AgentResult, AgentRu
 from drawcad.cad.params import ParamsError, apply_overrides, parse_params
 from drawcad.cad.runner import BuildRequest, BuildResult, run_build
 from drawcad.core.analysis_schema import Analysis, load_analysis, save_analysis
-from drawcad.core.inputs import prepare_inputs
+from drawcad.core.inputs import low_resolution_pages, prepare_inputs
 from drawcad.core.project import Project, State
 from drawcad.core.versions import create_version, current_version
 
@@ -238,6 +238,13 @@ class Workflow:
         self._set_state("analyzing")
         pages = prepare_inputs(self.project)
         self.listener.on_log(f"Prepared {len(pages)} page image(s).", "app")
+        small = low_resolution_pages(pages)
+        if small:
+            self.listener.on_log(
+                "Low resolution: " + ", ".join(small) + ". Small dimension text may be "
+                "unreadable; a PDF or a scan at 300 dpi gives better results.",
+                "verify",
+            )
         result = self._run_agent("analysis", tasks.analysis_task(self.project))
         if self._agent_failed(result):
             return
@@ -319,13 +326,31 @@ class Workflow:
             raise ValueError("there is no model to change yet")
         self._start(lambda: self._edit(request, restored_from))
 
-    def _edit(self, request: str, restored_from: str | None) -> None:
+    def _edit(self, request: str, restored_from: str | None, log_text: str | None = None) -> None:
         self._set_state("editing")
-        self.listener.on_log(request.strip(), "user")
+        self.listener.on_log(log_text or request.strip(), "user")
         result = self._run_agent("edit", tasks.edit_task(request, restored_from))
         if self._agent_failed(result):
             return
         self._verify_and_repair()
+
+    def review_findings(self) -> dict | None:
+        """The review of the current version, if it reported anything to fix."""
+        version = current_version(self.project)
+        path = version.path / "review.json" if version else None
+        if path is None or not path.exists():
+            return None
+        review = json.loads(path.read_text(encoding="utf-8"))
+        actionable = [f for f in review["findings"] if f["severity"] in ("error", "warning")]
+        return {**review, "findings": actionable} if actionable else None
+
+    def start_fix_review(self) -> None:
+        """Send the findings of the independent check to Claude to fix (one click)."""
+        review = self.review_findings()
+        if review is None:
+            raise ValueError("the independent check found nothing to fix")
+        request = tasks.fix_review_task(review["summary"], review["findings"])
+        self._start(lambda: self._edit(request, None, log_text="Fix the findings of the check."))
 
     def editable_dimensions(self) -> dict[str, str]:
         """Dimension ids that drive a model parameter, mapped to the parameter name."""

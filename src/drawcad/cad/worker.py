@@ -23,7 +23,7 @@ result.json:
     "mesh": {...} | null,
     "exports": {"step": "path", ...},
     "measurements": [{"spec": {...}, "value": float} | {"spec": {...}, "error": str}] | null,
-    "views": [{view, id, model_size_mm, png, overlay?, aspect_error_pct?, ...}] | null
+    "views": [{view, id, model_size_mm, png, overlay?, coverage_pct?, mm_per_px?, ...}] | null
   }
 """
 

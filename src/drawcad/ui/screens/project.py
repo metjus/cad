@@ -131,6 +131,11 @@ class ProjectScreen(QWidget):
         self.review_button = QPushButton(S.RUN_REVIEW)
         self.review_button.clicked.connect(lambda: self._safe(self.workflow.start_review))
         row.addWidget(self.review_button)
+        self.fix_findings_button = QPushButton(S.FIX_FINDINGS)
+        self.fix_findings_button.setObjectName("primary")
+        self.fix_findings_button.setToolTip(S.FIX_FINDINGS_TIP)
+        self.fix_findings_button.clicked.connect(lambda: self._safe(self.workflow.start_fix_review))
+        row.addWidget(self.fix_findings_button)
         self.cancel_button = QPushButton(S.CANCEL)
         self.cancel_button.clicked.connect(self.workflow.cancel)
         row.addWidget(self.cancel_button)
@@ -296,6 +301,9 @@ class ProjectScreen(QWidget):
         self.cancel_button.setVisible(running)
         self.compare_button.setEnabled(not running and has_model)
         self.review_button.setEnabled(not running and has_model and state == "done")
+        self.fix_findings_button.setVisible(
+            not running and has_model and self.workflow.review_findings() is not None
+        )
         self.chat_box.setEnabled(not running and has_model and state in ("done", "failed"))
         if not running and self._pending_version is not None:
             number, self._pending_version = self._pending_version, None

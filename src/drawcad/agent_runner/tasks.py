@@ -80,3 +80,25 @@ def review_task(project: Project) -> str:
         f"Check the 3D model of the part '{meta.name}' against its drawing, independently.\n\n"
         "Drawing images:\n" + _inputs(project) + "\n\nFinish with report_review."
     )
+
+
+def fix_review_task(summary: str, findings: list[dict]) -> str:
+    lines = [
+        "An independent check compared the finished model with the drawing and reported the "
+        "differences below. The checker did not see model.py and can be wrong.",
+        "",
+        f"Summary: {summary}",
+        "",
+    ]
+    for i, f in enumerate(findings, 1):
+        where = f" ({f['view']})" if f.get("view") else ""
+        lines.append(f"{i}. {f['severity'].upper()}{where}: {f['description']}")
+    lines += [
+        "",
+        "For each finding: zoom into the drawing (zoom_drawing) and decide whether it is real. "
+        "If a dimension was misread, correct it in analysis.json (write_analysis) first, then "
+        "fix model.py and its CHECKS, verify until PASS and check with draw_views. Leave "
+        "findings you can disprove unchanged. In your final message list each finding as "
+        "fixed or not a real difference, with one short reason.",
+    ]
+    return "\n".join(lines)

@@ -19,7 +19,12 @@ from pydantic import ValidationError
 from drawcad.cad.params import ParamsError, parse_params
 from drawcad.cad.runner import BuildRequest, BuildResult, run_build
 from drawcad.cad.standards import TABLES, StandardError, lookup
-from drawcad.core.analysis_schema import Analysis, load_analysis, save_analysis
+from drawcad.core.analysis_schema import (
+    Analysis,
+    load_analysis,
+    normalize_analysis,
+    save_analysis,
+)
 from drawcad.core.project import Project
 from drawcad.core.versions import create_version, current_version
 
@@ -34,24 +39,27 @@ _MODEL_TOOLS = (
     "measure",
     "draw_views",
     "render_views",
+    "zoom_drawing",
     "lookup_standard",
 )
 
 PHASE_TOOLS: dict[str, tuple[str, ...]] = {
-    "analysis": ("get_context", "write_analysis", "lookup_standard"),
-    "estimate": ("get_context", "write_analysis", "lookup_standard"),
+    "analysis": ("get_context", "write_analysis", "zoom_drawing", "lookup_standard"),
+    "estimate": ("get_context", "write_analysis", "zoom_drawing", "lookup_standard"),
     "model": _MODEL_TOOLS,
     "repair": _MODEL_TOOLS,
     "edit": ("write_analysis", *_MODEL_TOOLS),
     # independent check: sees the drawing and the model's views, never model.py
-    "review": ("get_context", "draw_views", "render_views", "report_review"),
+    "review": ("get_context", "zoom_drawing", "draw_views", "render_views", "report_review"),
 }
 
 MAX_MODEL_BYTES = 200_000
 
 
 REVIEW_SEVERITIES = ("error", "warning", "note")
-ASPECT_WARNING_PCT = 2.0
+COVERAGE_WARNING_PCT = 85.0
+ZOOM_TARGET_PX = 1400  # images larger than ~1568 px are scaled down before Claude sees them
+ZOOM_MAX_FACTOR = 4.0
 
 
 class ToolFailure(ValueError):
@@ -66,12 +74,45 @@ class ToolOutput:
     images: list[Path] = field(default_factory=list)
 
 
-def _validation_message(exc: ValidationError) -> str:
+def _validation_message(exc: ValidationError, data=None) -> str:
+    errors = exc.errors()
     lines = []
-    for err in exc.errors():
+    for err in errors[:30]:
         loc = ".".join(str(p) for p in err["loc"]) or "(root)"
-        lines.append(f"- {loc}: {err['msg']}")
-    return "analysis.json is not valid:\n" + "\n".join(lines)
+        loc = _readable_loc(err["loc"], data) or loc
+        msg = err["msg"].removeprefix("Value error, ")
+        line = f"- {loc}: {msg}"
+        if err.get("type") not in ("missing", "model_type") and "input" in err:
+            got = repr(err["input"])
+            if len(got) <= 60 and not isinstance(err["input"], dict | list):
+                line += f" (got {got})"
+        lines.append(line)
+    if len(errors) > 30:
+        lines.append(f"- ... and {len(errors) - 30} more")
+    head = f"analysis.json is not valid ({len(errors)} problem{'s' if len(errors) != 1 else ''}): "
+    head += lines[0].removeprefix("- ") if lines else "unknown error"
+    return (
+        head
+        + "\n"
+        + "\n".join(lines)
+        + "\nFix these fields and call write_analysis again with the whole document. "
+        "The parameter schema lists every field and allowed value."
+    )
+
+
+def _readable_loc(loc: tuple, data) -> str:
+    """dimensions.3.kind -> dimensions[D4].kind, when the item has an id."""
+    parts: list[str] = []
+    node = data
+    for p in loc:
+        if isinstance(p, int) and isinstance(node, list) and 0 <= p < len(node):
+            node = node[p]
+            ident = node.get("id") if isinstance(node, dict) else None
+            parts[-1:] = [f"{parts[-1]}[{ident or p}]"] if parts else [f"[{ident or p}]"]
+            continue
+        parts.append(str(p))
+        node = node.get(p) if isinstance(node, dict) else None
+    return ".".join(parts)
 
 
 class ProjectTools:
@@ -141,10 +182,18 @@ class ProjectTools:
     def write_analysis(self, analysis: dict) -> str:
         """Validate and save analysis.json."""
         meta = self.project.load_meta()
+        if isinstance(analysis, str):  # the whole document sent as a JSON string
+            try:
+                analysis = json.loads(analysis)
+            except json.JSONDecodeError as exc:
+                raise ToolFailure(
+                    f"analysis.json is not valid JSON: {exc}. Pass the document as an object."
+                ) from exc
+        analysis, adjusted = normalize_analysis(analysis)
         try:
             parsed = Analysis.model_validate(analysis)
         except ValidationError as exc:
-            raise ToolFailure(_validation_message(exc)) from exc
+            raise ToolFailure(_validation_message(exc, analysis)) from exc
         if parsed.mode != meta.mode:
             raise ToolFailure(f"mode must be '{meta.mode}' for this project")
         if meta.mode == "photo" and not parsed.approximate:
@@ -160,6 +209,8 @@ class ProjectTools:
             f"{len(parsed.features)} features, {len(parsed.issues)} issues "
             f"({len(blocking)} blocking and unresolved)."
         )
+        if adjusted:
+            summary += " Adjusted spelling: " + "; ".join(adjusted[:10]) + "."
         return summary
 
     def _check_only_estimates_changed(self, new: Analysis) -> None:
@@ -350,7 +401,7 @@ class ProjectTools:
                         f"view {v.id} is a '{v.type}' view; only standard views can be drawn: "
                         + ", ".join(VIEW_DIRECTIONS)
                     )
-                spec = {"view": v.type, "id": v.id}
+                spec = {"view": v.type, "id": v.id, "detail": v.type == "detail"}
                 image = self._view_image(v.source)
                 if image and v.region:
                     spec.update(image=str(image), region=list(v.region))
@@ -378,18 +429,22 @@ class ProjectTools:
             w, h = v["model_size_mm"]
             line = f"{label}: model outline {w:.3f} x {h:.3f} mm"
             if "overlay" in v:
-                err = v["aspect_error_pct"]
+                cov = v["coverage_pct"]
                 line += (
-                    f"; drawing region aspect {v['drawing_aspect']:.4f}, model "
-                    f"{v['model_aspect']:.4f} (difference {err:.2f} %)"
+                    f"; aligned on the drawing at {v['mm_per_px']:.4f} mm/px, "
+                    f"{cov:.0f} % of the model's edges lie on drawing lines "
+                    f"(mean distance {v['mean_distance_px']:.1f} px)"
                 )
-                if err > ASPECT_WARNING_PCT:
+                if cov < COVERAGE_WARNING_PCT:
                     line += (
-                        " - WARNING: the proportions differ; check the dimensions of this view "
-                        "and that its region is tight around the outline"
+                        " - WARNING: large parts of the model do not match the drawing; look "
+                        "for red lines without a drawing line under them"
                     )
                 images.append(Path(v["overlay"]))
                 line += ". Overlay: red = visible model edges, blue dashed = hidden."
+            elif v.get("overlay_error"):
+                line += f"; could not align on the drawing: {v['overlay_error']}"
+                images.append(Path(v["png"]))
             else:
                 images.append(Path(v["png"]))
             lines.append(line)
@@ -428,6 +483,54 @@ class ProjectTools:
             "(front = seen from -Y, top = seen from +Z, right = seen from +X).",
             paths,
         )
+
+    def zoom_drawing(self, image: str, region: list[float]) -> ToolOutput:
+        """A part of an input page at full resolution (enlarged when small)."""
+        import pymupdf
+
+        path = Path(image)
+        if not path.is_absolute():
+            path = self.project.root / image
+        pages = {p.resolve() for p in self.project.input_images()}
+        if path.resolve() not in pages:
+            by_name = {p.name: p for p in self.project.input_images()}
+            if Path(image).name not in by_name:
+                raise ToolFailure(
+                    "image must be one of the input pages: "
+                    + ", ".join(str(p) for p in self.project.input_images())
+                )
+            path = by_name[Path(image).name]
+        if len(region) != 4:
+            raise ToolFailure("region is [x0, y0, x1, y1] in pixels of the page image")
+        pix = pymupdf.Pixmap(str(path))
+        x0, y0, x1, y1 = (float(v) for v in region)
+        x0, x1 = max(0.0, min(x0, x1)), min(float(pix.width), max(x0, x1))
+        y0, y1 = max(0.0, min(y0, y1)), min(float(pix.height), max(y0, y1))
+        w, h = x1 - x0, y1 - y0
+        if w < 8 or h < 8:
+            raise ToolFailure(
+                f"region is empty or outside the image ({pix.width} x {pix.height} px)"
+            )
+        zoom = min(ZOOM_MAX_FACTOR, ZOOM_TARGET_PX / max(w, h))
+        doc = pymupdf.open()
+        page = doc.new_page(width=w * zoom, height=h * zoom)
+        page.insert_image(
+            pymupdf.Rect(-x0 * zoom, -y0 * zoom, (pix.width - x0) * zoom, (pix.height - y0) * zoom),
+            filename=str(path),
+            keep_proportion=False,
+        )
+        out_dir = self.project.internal_dir / "zoom"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / f"{path.stem}-{int(x0)}-{int(y0)}-{int(x1)}-{int(y1)}.png"
+        page.get_pixmap(alpha=False).save(str(out))
+        doc.close()
+        note = (
+            f"{path.name} [{x0:.0f}, {y0:.0f}, {x1:.0f}, {y1:.0f}] of {pix.width} x {pix.height} "
+            f"px, shown at {zoom:.2f}x."
+        )
+        if zoom < 1:
+            note += " The region is larger than can be shown sharply; zoom into a smaller one."
+        return ToolOutput(note, [out])
 
     # --- independent review ---------------------------------------------
 

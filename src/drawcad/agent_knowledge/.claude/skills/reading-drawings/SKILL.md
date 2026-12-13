@@ -11,6 +11,12 @@ slowly and cross-check.
 
 ## 1. Orientation
 
+- Page images are large (PDF pages are rasterised at 300 dpi). When you Read a whole page
+  it is scaled down, and small text becomes guesswork. Read the page once for the layout,
+  then use `zoom_drawing` on each view and on every number, tolerance or symbol you are not
+  completely sure about. Never record a value you could not read clearly: zoom in, and if
+  it is still unreadable, make it a `missing` dimension with an issue.
+
 - Title block (usually bottom right): part name, drawing number, revision, material, scale,
   general tolerance (e.g. "ISO 2768-mK"), units, projection symbol.
 - Projection symbol: truncated cone. First angle (ISO E, Europe): the cone's circle view is to

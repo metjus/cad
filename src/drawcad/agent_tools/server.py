@@ -15,7 +15,7 @@ from typing import Annotated, Any
 
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import Field
+from pydantic import Field, WithJsonSchema
 
 from drawcad.agent_tools.tools import (
     PHASES,
@@ -25,11 +25,15 @@ from drawcad.agent_tools.tools import (
     project_from_path,
 )
 from drawcad.cad.standards import TABLES
+from drawcad.core.analysis_schema import tool_json_schema
 
 INSTRUCTIONS = (
     "Tools of the DrawCAD desktop app. All lengths are millimetres. Write analysis.json and "
     "model.py only through these tools; they validate every change and keep a version history."
 )
+
+
+ANALYSIS_SCHEMA = tool_json_schema()
 
 
 def _guard(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -69,11 +73,15 @@ def create_server(tools: ProjectTools) -> MCPServer:
     @register(
         "write_analysis",
         "Validate and save analysis.json. Pass the whole document as "
-        "a JSON object following the DrawCAD analysis schema. On errors, fix them and call "
+        "a JSON object that follows the parameter schema exactly (field names, allowed values; "
+        "no extra fields). On errors, fix them and call "
         "again. In the estimate phase only issues[].estimate may change.",
     )
     def write_analysis(
-        analysis: Annotated[dict, Field(description="The full analysis.json")],
+        analysis: Annotated[
+            Any,
+            WithJsonSchema({**ANALYSIS_SCHEMA, "description": "The full analysis.json"}),
+        ],
     ) -> str:
         return tools.write_analysis(analysis)
 
@@ -146,6 +154,21 @@ def create_server(tools: ProjectTools) -> MCPServer:
         ] = None,
     ) -> Any:
         return tools.draw_views(views)
+
+    @register(
+        "zoom_drawing",
+        "Show part of an input page at full resolution, enlarged up to 4x. Large pages are "
+        "scaled down when you Read them, so small dimension text, tolerances, symbols and "
+        "hidden lines can be unreadable: zoom into each view and into every unclear number "
+        "before you rely on it.",
+    )
+    def zoom_drawing(
+        image: Annotated[str, Field(description="Path of an input page (from get_context)")],
+        region: Annotated[
+            list[float], Field(description="[x0, y0, x1, y1] in pixels of that page")
+        ],
+    ) -> Any:
+        return tools.zoom_drawing(image, region)
 
     @register(
         "render_views",

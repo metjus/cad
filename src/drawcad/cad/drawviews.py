@@ -13,12 +13,12 @@ Model axes and drawing views (the convention the modelling skill tells Claude):
 The projection method (first or third angle) only decides where a view is
 placed on the sheet, not what it shows, so it does not matter here.
 
-Overlay: the drawing's view region (the tight box around the part outline in
-that view, from analysis.json views[].region) is scaled to fit the model's 2D
-outline; model lines are drawn on top in red (visible) and blue dashes
-(hidden). The ratio of width to height of both is compared: a large
-difference means a proportion is wrong, even if every checked dimension
-passes.
+Overlay: analysis.json views[].region says roughly where a view is on the
+page. drawcad.cad.align finds the exact scale and position by matching the
+model's edges with the drawing's lines, so a loose region (with dimensions
+around the part) still works. Model lines are drawn on top in red (visible)
+and blue dashes (hidden). Coverage = share of the model's visible edges that
+lie on drawing lines; a low value means the shapes differ.
 """
 
 from __future__ import annotations
@@ -129,36 +129,47 @@ def render_view(view: LineView, path: Path) -> Path:
 @dataclass
 class OverlayResult:
     path: Path
-    model_aspect: float  # width / height of the model's outline in this view
-    drawing_aspect: float  # width / height of the region in the drawing
-    aspect_error_pct: float
-    mm_per_px: float  # drawing scale implied by the fit
+    mm_per_px: float  # drawing scale found by the alignment
+    coverage: float  # share of the model's visible edges lying on drawing lines
+    mean_px: float  # mean distance of model edges to the nearest drawing line
+    region_used: tuple[int, int, int, int]  # where the model landed on the image
 
     def to_dict(self) -> dict:
         return {
             "overlay": str(self.path),
-            "model_aspect": round(self.model_aspect, 4),
-            "drawing_aspect": round(self.drawing_aspect, 4),
-            "aspect_error_pct": round(self.aspect_error_pct, 2),
             "mm_per_px": round(self.mm_per_px, 5),
+            "coverage_pct": round(100 * self.coverage, 1),
+            "mean_distance_px": round(self.mean_px, 2),
+            "aligned_region": list(self.region_used),
         }
 
 
-def render_overlay(
-    view: LineView, image: Path, region: tuple[int, int, int, int], path: Path
-) -> OverlayResult:
-    """Model lines drawn over the view's region of the drawing image."""
-    import pymupdf
+def fit_on_drawing(
+    view: LineView, ink, region: tuple[int, int, int, int], fixed_k: float | None = None
+):
+    from drawcad.cad.align import fit_view
 
     rx0, ry0, rx1, ry1 = region
-    rw, rh = rx1 - rx0, ry1 - ry0
-    if rw <= 2 or rh <= 2:
+    if rx1 - rx0 <= 2 or ry1 - ry0 <= 2:
         raise ViewError(f"region {list(region)} is empty")
+    try:
+        return fit_view(view.visible or view.hidden, view.bounds(), ink, region, fixed_k=fixed_k)
+    except ValueError as exc:
+        raise ViewError(str(exc)) from exc
+
+
+def render_overlay(view: LineView, image: Path, fit, path: Path) -> OverlayResult:
+    """Model lines drawn over the drawing where the alignment placed them."""
+    import pymupdf
+
     x0, y0, x1, y1 = view.bounds()
     w, h = max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)
+    ax0, ay0 = fit.ox, fit.oy
+    ax1, ay1 = ax0 + w * fit.k, ay0 + h * fit.k
+    rw, rh = ax1 - ax0, ay1 - ay0
 
-    pad = 0.08  # show a little of the drawing around the region
-    px0, py0 = rx0 - pad * rw, ry0 - pad * rh
+    pad = 0.12  # show a little of the drawing around the part
+    px0, py0 = ax0 - pad * rw, ay0 - pad * rh
     pw, ph = rw * (1 + 2 * pad), rh * (1 + 2 * pad)
     s = OVERLAY_PX / max(pw, ph)  # page points per image pixel
 
@@ -172,42 +183,90 @@ def render_overlay(
         keep_proportion=False,
     )
     page.draw_rect(page.rect, color=None, fill=(1, 1, 1), fill_opacity=0.35)  # fade the drawing
-    # model -> page: fit the outline into the region, keep proportions, centre it
-    k = min(rw / w, rh / h)  # image pixels per mm
-    ox = rx0 + (rw - w * k) / 2
-    oy = ry0 + (rh - h * k) / 2
 
     def transform(p):
-        return ((ox + (p[0] - x0) * k - px0) * s, (oy + (y1 - p[1]) * k - py0) * s)
+        ix, iy = fit.to_image(p[0], p[1], x0, y1)
+        return ((ix - px0) * s, (iy - py0) * s)
 
     _draw(page, view, transform, 1.4)
     page.get_pixmap(alpha=False).save(str(path))
     doc.close()
-
-    model_aspect, drawing_aspect = w / h, rw / rh
-    error = abs(model_aspect / drawing_aspect - 1) * 100
-    return OverlayResult(path, model_aspect, drawing_aspect, error, 1 / k)
+    return OverlayResult(
+        path,
+        1 / fit.k,
+        fit.coverage,
+        fit.mean_px,
+        (round(ax0), round(ay0), round(ax1), round(ay1)),
+    )
 
 
 def draw_views(part, specs: list[dict], out_dir: Path) -> list[dict]:
-    """Render each spec {"view": name, "image"?: path, "region"?: [x0,y0,x1,y1], "id"?: "V1"}."""
+    """Render each spec {"view": name, "image"?: path, "region"?: [x0,y0,x1,y1], "id"?: "V1",
+    "detail"?: bool}.
+
+    Views with an image and a region are aligned on the drawing. All
+    non-detail views on one sheet share the drawing's scale, so after a first
+    independent fit each is fitted again at the common (median) scale.
+    """
+    import statistics
+
     out_dir.mkdir(parents=True, exist_ok=True)
-    results = []
-    for spec in specs:
+    results: list[dict] = []
+    views: dict[int, LineView] = {}
+    for i, spec in enumerate(specs):
         name = spec.get("view", "")
         tag = spec.get("id") or name
         entry: dict = {"view": name, "id": spec.get("id")}
         try:
             view = line_view(part, name)
+            views[i] = view
             w, h = view.size
             entry["model_size_mm"] = [round(w, 4), round(h, 4)]
             entry["png"] = str(render_view(view, out_dir / f"{tag}-model.png"))
-            if spec.get("image") and spec.get("region"):
-                overlay = render_overlay(
-                    view, Path(spec["image"]), tuple(spec["region"]), out_dir / f"{tag}-overlay.png"
-                )
-                entry.update(overlay.to_dict())
         except (ViewError, RuntimeError, ValueError) as exc:
             entry["error"] = str(exc)
         results.append(entry)
+
+    inks: dict[str, object] = {}
+    fits: dict[int, object] = {}
+    for i, spec in enumerate(specs):
+        if i not in views or not (spec.get("image") and spec.get("region")):
+            continue
+        try:
+            if spec["image"] not in inks:
+                from drawcad.cad.align import load_ink
+
+                inks[spec["image"]] = load_ink(Path(spec["image"]))
+            fits[i] = fit_on_drawing(views[i], inks[spec["image"]], tuple(spec["region"]))
+        except (ViewError, RuntimeError, ValueError) as exc:
+            results[i]["overlay_error"] = str(exc)
+
+    # one scale per sheet (detail views have their own)
+    by_sheet: dict[str, list[int]] = {}
+    for i in fits:
+        if specs[i].get("view") != "iso" and not specs[i].get("detail"):
+            by_sheet.setdefault(specs[i]["image"], []).append(i)
+    for image, idx in by_sheet.items():
+        if len(idx) < 2:
+            continue
+        common = statistics.median(fits[i].k for i in idx)
+        for i in idx:
+            try:
+                refit = fit_on_drawing(
+                    views[i], inks[image], tuple(specs[i]["region"]), fixed_k=common
+                )
+            except ViewError:
+                continue
+            if refit.mean_px <= fits[i].mean_px * 1.5:
+                fits[i] = refit
+
+    for i, fit in fits.items():
+        tag = specs[i].get("id") or specs[i].get("view")
+        try:
+            overlay = render_overlay(
+                views[i], Path(specs[i]["image"]), fit, out_dir / f"{tag}-overlay.png"
+            )
+            results[i].update(overlay.to_dict())
+        except (ViewError, RuntimeError, ValueError) as exc:
+            results[i]["overlay_error"] = str(exc)
     return results

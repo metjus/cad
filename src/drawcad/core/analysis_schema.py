@@ -268,3 +268,177 @@ def save_analysis(analysis: Analysis, path: Path) -> None:
 
 def json_schema() -> str:
     return json.dumps(Analysis.model_json_schema(), indent=2, ensure_ascii=False) + "\n"
+
+
+def tool_json_schema() -> dict:
+    """The schema with every $ref inlined, for an MCP tool parameter.
+
+    A tool's parameter schema is nested under the tool's input schema, where "#/$defs/..."
+    would point to the wrong place, so the definitions are substituted in.
+    """
+    schema = Analysis.model_json_schema()
+    defs = schema.pop("$defs", {})
+
+    def inline(node):
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith("#/$defs/"):
+                rest = {k: v for k, v in node.items() if k != "$ref"}
+                return {**inline(defs[ref.split("/")[-1]]), **inline(rest)}
+            return {k: inline(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [inline(v) for v in node]
+        return node
+
+    return inline(schema)
+
+
+# --- lenient input ------------------------------------------------------------
+
+_VIEW_TYPES = {
+    "isometric": "iso",
+    "isometric view": "iso",
+    "axonometric": "iso",
+    "3d": "iso",
+    "back": "rear",
+    "sectional": "section",
+    "section view": "section",
+    "cross_section": "section",
+    "cross-section": "section",
+    "side": "right",
+    "right side": "right",
+    "left side": "left",
+    "plan": "top",
+    "elevation": "front",
+}
+_DIMENSION_KINDS = {
+    "length": "linear",
+    "width": "linear",
+    "height": "linear",
+    "distance": "linear",
+    "dia": "diameter",
+    "angular": "angle",
+    "rad": "radius",
+}
+
+
+def _key(value) -> str:
+    return str(value).strip().lower()
+
+
+def normalize_analysis(data: dict) -> tuple[dict, list[str]]:
+    """Fix harmless spelling variants before validation.
+
+    Returns the corrected copy and a list of what was changed. Only obvious variants are
+    mapped (case, hyphens, synonyms, fractional pixels); everything else is left for the
+    validator to report.
+    """
+    import copy
+
+    if not isinstance(data, dict):
+        return data, []
+    data = copy.deepcopy(data)
+    notes: list[str] = []
+
+    def enum(container: dict, field: str, allowed: tuple[str, ...], synonyms=None, where=""):
+        if not isinstance(container, dict) or field not in container:
+            return
+        raw = container[field]
+        if not isinstance(raw, str) or raw in allowed:
+            return
+        k = _key(raw)
+        candidates = (k, k.replace("-", "_").replace(" ", "_"))
+        for c in candidates:
+            if c in allowed:
+                container[field] = c
+                break
+            if synonyms and c in synonyms:
+                container[field] = synonyms[c]
+                break
+        else:
+            if synonyms and k in synonyms:
+                container[field] = synonyms[k]
+        if container[field] != raw:
+            notes.append(f"{where}{field} '{raw}' -> '{container[field]}'")
+
+    drawing = data.get("drawing")
+    if isinstance(drawing, dict):
+        enum(drawing, "projection", ("first_angle", "third_angle", "unknown"), where="drawing.")
+        block = drawing.get("title_block")
+        if isinstance(block, dict):
+            cleaned = {str(k): str(v) for k, v in block.items() if v is not None}
+            if cleaned != block:
+                drawing["title_block"] = cleaned
+                notes.append("drawing.title_block values converted to text")
+        elif block is None and "title_block" in drawing:
+            drawing.pop("title_block")
+    part = data.get("part")
+    if isinstance(part, dict):
+        enum(part, "purpose", ("fdm", "machining", "other", "unknown"), where="part.")
+
+    view_types = (
+        "front", "top", "right", "left", "bottom", "rear", "iso", "section", "detail",
+        "photo", "other",
+    )  # fmt: skip
+    for view in data.get("views") or []:
+        if not isinstance(view, dict):
+            continue
+        enum(view, "type", view_types, _VIEW_TYPES, where=f"{view.get('id', 'view')}.")
+        region = view.get("region")
+        if isinstance(region, list | tuple) and all(isinstance(v, int | float) for v in region):
+            rounded = [int(round(v)) for v in region]
+            if rounded != list(region):
+                view["region"] = rounded
+                notes.append(f"{view.get('id', 'view')}.region rounded to whole pixels")
+
+    dim_kinds = (
+        "linear", "diameter", "radius", "angle", "depth", "thread", "position", "thickness",
+    )  # fmt: skip
+    for dim in data.get("dimensions") or []:
+        if not isinstance(dim, dict):
+            continue
+        where = f"{dim.get('id', 'dimension')}."
+        enum(dim, "kind", dim_kinds, _DIMENSION_KINDS, where=where)
+        enum(
+            dim,
+            "source",
+            ("drawing", "derived", "standard", "user", "estimated", "missing"),
+            where=where,
+        )
+        conf = dim.get("confidence")
+        if isinstance(conf, int | float) and 1 < conf <= 100:
+            dim["confidence"] = conf / 100
+            notes.append(f"{where}confidence {conf} read as percent")
+        tol = dim.get("tolerance")
+        if tol is None and "tolerance" in dim:
+            dim.pop("tolerance")
+        elif isinstance(tol, dict):
+            enum(tol, "type", ("general", "symmetric", "limits", "fit"), where=where + "tolerance.")
+    for feat in data.get("features") or []:
+        if isinstance(feat, dict):
+            enum(
+                feat,
+                "type",
+                (
+                    "base",
+                    "hole",
+                    "thread",
+                    "fillet",
+                    "chamfer",
+                    "slot",
+                    "pocket",
+                    "boss",
+                    "rib",
+                    "groove",
+                    "cutout",
+                    "pattern",
+                    "other",
+                ),  # fmt: skip
+                where=f"{feat.get('id', 'feature')}.",
+            )
+    for issue in data.get("issues") or []:
+        if isinstance(issue, dict):
+            where = f"{issue.get('id', 'issue')}."
+            enum(issue, "kind", ("missing", "conflict", "ambiguous", "illegible"), where=where)
+            enum(issue, "severity", ("blocking", "warning"), where=where)
+    return data, notes

@@ -126,6 +126,7 @@ TOOL_TEXT = {
     "draw_views": "Comparing the model with the drawing views",
     "render_views": "Looking at the model",
     "report_review": "Writing the check result",
+    "zoom_drawing": "Zooming into the drawing",
     "Read": "Reading {file}",
     "Skill": "Loading guide: {skill}",
 }
@@ -175,5 +176,9 @@ COMPARE_HELP = (
 COMPARE_RUNNING = "Drawing the views..."
 COMPARE_NONE = "There are no drawing views with a marked region to compare."
 RUN_REVIEW = "Independent check"
+FIX_FINDINGS = "Fix findings with Claude"
+FIX_FINDINGS_TIP = "Send the differences found by the independent check to Claude to fix"
 AUTO_REVIEW = "Independent check after every model (uses more of your Claude limit)"
 LIVE_PREVIEW = "Live preview"
+
+TOOL_ERROR_RETRY = "Claude reads this message, corrects the problem and tries again."
