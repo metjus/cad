@@ -24,6 +24,7 @@ class BuildRequest:
     mesh: bool = True
     brep: bool = False
     exports: list[tuple[str, str, Path]] = field(default_factory=list)  # (format, quality, path)
+    measure: list[dict] | None = None  # measurement specs, see drawcad.cad.measure
     timeout_s: float = DEFAULT_TIMEOUT_S
 
 
@@ -61,6 +62,11 @@ def build_command(req: BuildRequest, python: str | None = None) -> list[str]:
         req.out_dir.mkdir(parents=True, exist_ok=True)
         params_file.write_text(json.dumps(req.params, indent=2), encoding="utf-8")
         cmd += ["--params", str(params_file)]
+    if req.measure:
+        measure_file = req.out_dir / "measure.json"
+        req.out_dir.mkdir(parents=True, exist_ok=True)
+        measure_file.write_text(json.dumps(req.measure, indent=2), encoding="utf-8")
+        cmd += ["--measure", str(measure_file)]
     if req.mesh:
         cmd.append("--mesh")
     if req.brep:

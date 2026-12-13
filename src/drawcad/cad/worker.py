@@ -20,7 +20,8 @@ result.json:
     "verify": {...} | null,
     "verify_summary": str | null,
     "mesh": {...} | null,
-    "exports": {"step": "path", ...}
+    "exports": {"step": "path", ...},
+    "measurements": [{"spec": {...}, "value": float} | {"spec": {...}, "error": str}] | null
   }
 """
 
@@ -170,6 +171,18 @@ def run(args: argparse.Namespace) -> dict:
             result["verify_summary"] = report.summary()
             ok = ok and report.ok
 
+        if args.measure:
+            from drawcad.cad.measure import MeasureError, measure_check
+
+            specs = json.loads(Path(args.measure).read_text(encoding="utf-8"))
+            result["measurements"] = []
+            for spec in specs:
+                try:
+                    value = measure_check(part, spec)
+                    result["measurements"].append({"spec": spec, "value": value})
+                except (MeasureError, KeyError, TypeError, ValueError) as exc:
+                    result["measurements"].append({"spec": spec, "error": str(exc)})
+
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
         if args.brep:
@@ -208,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True)
     parser.add_argument("--params")
     parser.add_argument("--analysis")
+    parser.add_argument("--measure", help="JSON file with a list of measurement specs")
     parser.add_argument("--mesh", action="store_true")
     parser.add_argument("--brep", action="store_true")
     parser.add_argument("--export", action="append", type=_parse_export, default=[])
