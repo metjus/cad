@@ -1,0 +1,187 @@
+"""The whole workflow with a scripted stand-in for Claude that uses the real tools."""
+
+import json
+import threading
+from pathlib import Path
+
+import pytest
+
+from drawcad.agent_runner.base import AgentResult, AgentRun, AgentRunner, Finished, SessionStarted
+from drawcad.agent_tools.tools import ProjectTools
+from drawcad.core.analysis_schema import load_analysis
+from drawcad.core.project import Project
+from drawcad.core.workflow import UserResolution, Workflow, apply_resolutions
+
+FIXTURES = Path(__file__).parents[1] / "fixtures" / "bracket"
+
+
+def missing_analysis() -> dict:
+    data = json.loads((FIXTURES / "analysis.json").read_text())
+    data["dimensions"][5].update(value=None, source="missing", confidence=None, reasoning=None)
+    data["issues"][0].update(estimate=None, resolution=None)
+    return data
+
+
+class ScriptedRun(AgentRun):
+    def __init__(self, fn, job, on_event):
+        self._result = None
+        self._thread = threading.Thread(target=self._go, args=(fn, job, on_event))
+        self._thread.start()
+
+    def _go(self, fn, job, on_event):
+        on_event(SessionStarted("sess-42", "fake", True))
+        message = fn(job)
+        on_event(Finished(True, "success", "sess-42", 3, message))
+        self._result = AgentResult(True, "sess-42", message)
+
+    def cancel(self):
+        pass
+
+    def wait(self, timeout=None):
+        self._thread.join(timeout)
+        return self._result
+
+    def is_running(self):
+        return self._thread.is_alive()
+
+
+class ScriptedClaude(AgentRunner):
+    def __init__(self, model_sources: list[str]):
+        self.model_sources = list(model_sources)
+        self.jobs = []
+
+    def check_environment(self):
+        raise NotImplementedError
+
+    def start(self, job, on_event):
+        self.jobs.append(job)
+        return ScriptedRun(getattr(self, job.phase), job, on_event)
+
+    def _tools(self, job):
+        return ProjectTools(Project(job.project_dir), job.phase)
+
+    def analysis(self, job):
+        self._tools(job).write_analysis(missing_analysis())
+        return "Found 7 dimensions; the pocket depth is missing."
+
+    def estimate(self, job):
+        tools = self._tools(job)
+        data = load_analysis(Path(job.project_dir) / "analysis.json").model_dump()
+        data["issues"][0]["estimate"] = {
+            "value": 4.0,
+            "confidence": 0.6,
+            "reasoning": "Half the plate thickness minus 1.",
+        }
+        tools.write_analysis(data)
+        return "I1: 4.0 mm"
+
+    def model(self, job):
+        tools = self._tools(job)
+        tools.write_model(self.model_sources.pop(0), "all features")
+        tools.build()
+        return "Modelled."
+
+    repair = model
+
+
+@pytest.fixture
+def project(tmp_path):
+    src = tmp_path / "drawing.png"
+    src.write_bytes(b"\x89PNG fake")
+    return Project.create(tmp_path, "Bracket", inputs=[src])
+
+
+class Recorder:
+    def __init__(self):
+        self.states, self.built, self.logs = [], [], []
+
+    def on_state(self, state, message):
+        self.states.append(state)
+
+    def on_log(self, text, kind):
+        self.logs.append((kind, text))
+
+    def on_agent_event(self, event):
+        pass
+
+    def on_version_built(self, version, ok):
+        self.built.append((version, ok))
+
+    def on_result(self, build):
+        pass
+
+
+def test_full_flow_with_estimate(project):
+    good = (FIXTURES / "model.py").read_text()
+    claude = ScriptedClaude([good])
+    rec = Recorder()
+    wf = Workflow(project, claude, rec)
+
+    wf.start_analysis()
+    wf.wait(30)
+    assert wf.state == "needs_input"
+    assert project.load_meta().session_id == "sess-42"
+    assert (project.input_pages / "page-01.png").exists()
+
+    wf.request_estimates(["I1"])
+    wf.wait(30)
+    assert load_analysis(project.analysis_file).issues[0].estimate.value == 4.0
+
+    wf.resolve({"I1": UserResolution("estimated")})
+    wf.wait(60)
+    assert wf.state == "done", rec.logs
+    assert rec.states == [
+        "analyzing",
+        "needs_input",
+        "estimating",
+        "needs_input",
+        "modeling",
+        "verifying",
+        "done",
+    ]
+    assert [j.new_session for j in claude.jobs] == [True, False, False]
+    assert all(j.session_id == "sess-42" for j in claude.jobs[1:])
+    d6 = load_analysis(project.analysis_file).dimension("D6")
+    assert d6.source == "estimated" and d6.value == 4.0
+    assert rec.built and rec.built[-1][1] is True
+
+    step = wf.export("step")
+    assert step.ok and Path(step.data["exports"]["step"]).exists()
+    stl = wf.export("stl", "coarse")
+    assert stl.ok
+
+
+def test_failed_verification_triggers_repair(project):
+    good = (FIXTURES / "model.py").read_text()
+    wrong = good.replace("(HOLE_X, WIDTH / 2, THICKNESS)", "(HOLE_X + 0.5, WIDTH / 2, THICKNESS)")
+    claude = ScriptedClaude([wrong, good])
+    rec = Recorder()
+    wf = Workflow(project, claude, rec)
+    wf.start_analysis()
+    wf.wait(30)
+    wf.resolve({"I1": UserResolution("user", 4.0)})
+    wf.wait(90)
+    assert wf.state == "done"
+    assert [j.phase for j in claude.jobs] == ["analysis", "model", "repair"]
+    assert "D5" in claude.jobs[-1].prompt and "attempt 1 of 3" in claude.jobs[-1].prompt
+
+
+def test_stop_on_missing_data(project):
+    wf = Workflow(project, ScriptedClaude([]), Recorder())
+    wf.start_analysis()
+    wf.wait(30)
+    wf.resolve({"I1": UserResolution("stopped")})
+    wf.wait(30)
+    assert wf.state == "stopped"
+
+
+def test_apply_resolutions_requires_values():
+    from drawcad.core.analysis_schema import Analysis
+
+    analysis = Analysis.model_validate(missing_analysis())
+    with pytest.raises(ValueError, match="enter a value"):
+        apply_resolutions(analysis, {"I1": UserResolution("user")})
+    with pytest.raises(ValueError, match="no estimate"):
+        apply_resolutions(analysis, {"I1": UserResolution("estimated")})
+    done = apply_resolutions(analysis, {"I1": UserResolution("user", 3.5)})
+    assert done.dimension("D6").source == "user" and done.is_ready_for_modeling()

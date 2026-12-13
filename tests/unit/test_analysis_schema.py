@@ -53,3 +53,14 @@ def test_json_schema_is_generated():
     schema = json.loads(json_schema())
     assert schema["title"] == "Analysis"
     assert "dimensions" in schema["properties"]
+
+
+def test_save_and_load_round_trip_with_missing_value(bracket_dir, tmp_path):
+    from drawcad.core.analysis_schema import save_analysis
+
+    data = _data(bracket_dir)
+    data["dimensions"][5].update(value=None, source="missing", confidence=None, reasoning=None)
+    data["issues"][0]["resolution"] = None
+    analysis = Analysis.model_validate(data)
+    save_analysis(analysis, tmp_path / "a.json")
+    assert load_analysis(tmp_path / "a.json") == analysis

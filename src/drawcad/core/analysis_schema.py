@@ -120,7 +120,7 @@ class Dimension(_Model):
     id: str = Field(pattern=r"^D\d+$")
     name: str
     kind: DimensionKind
-    value: float | None
+    value: float | None = None
     tolerance: Tolerance = Tolerance()
     belongs_to: str | None = Field(default=None, description="Feature id, for example 'F2'")
     view: str | None = None
