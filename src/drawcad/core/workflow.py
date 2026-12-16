@@ -121,6 +121,34 @@ def apply_resolutions(analysis: Analysis, resolutions: dict[str, UserResolution]
     return Analysis.model_validate(data)
 
 
+def describe_printability(report: dict) -> str:
+    from drawcad.cad.printability import describe
+
+    return describe(report)
+
+
+def failure_report(build: BuildResult) -> str:
+    """Everything an AI needs to repair a failed build: error, traceback, problems, hints."""
+    from drawcad.cad.hints import hints_for
+
+    data = build.data or {}
+    parts: list[str] = []
+    if data.get("error") or not data:
+        parts.append(f"Build failed at stage '{data.get('stage', '?')}': {build.error}")
+        if data.get("traceback"):
+            parts.append(data["traceback"])
+    validity = data.get("validity") or {}
+    if validity and not validity.get("ok"):
+        parts.append("Solid problems: " + "; ".join(validity.get("errors") or []))
+    if data.get("verify_summary"):
+        parts.append(data["verify_summary"])
+    if not parts:
+        parts.append(build.error or "verification failed")
+    hints = hints_for("\n".join(parts))
+    parts += [f"Hint: {h}" for h in hints]
+    return "\n".join(parts)
+
+
 class Workflow:
     def __init__(
         self,
@@ -143,6 +171,7 @@ class Workflow:
         self._thread: threading.Thread | None = None
         self._current_run = None
         self._cancelled = False
+        self._restored_from: str | None = None  # told to the AI with the next change
 
     # --- state -----------------------------------------------------------
 
@@ -189,15 +218,22 @@ class Workflow:
     def _run_agent(self, phase, prompt: str, separate_session: bool = False) -> AgentResult:
         """Run Claude. All phases share one session, except a separate one (the review)."""
         meta = self.project.load_meta()
-        new_session = separate_session or meta.session_id is None
+        provider = getattr(self.runner, "provider", "claude")
+        other_provider = (meta.session_provider or "claude") != provider
+        new_session = separate_session or meta.session_id is None or other_provider
         session_id = str(uuid.uuid4()) if new_session else meta.session_id
+        if new_session and not separate_session and meta.session_id and other_provider:
+            prompt = (
+                "This project was started with another AI assistant. Look at get_context, "
+                "analysis.json and model.py (if they exist) before you continue.\n\n" + prompt
+            )
         job = AgentJob(
             phase, self.project.root, prompt, session_id=session_id, new_session=new_session
         )
 
         def on_event(event: AgentEvent) -> None:
             if isinstance(event, SessionStarted) and event.session_id and not separate_session:
-                self.project.update_meta(session_id=event.session_id)
+                self.project.update_meta(session_id=event.session_id, session_provider=provider)
             self.listener.on_agent_event(event)
 
         _, offset = self.project.read_events()
@@ -217,7 +253,7 @@ class Workflow:
             and self.project.load_meta().session_id is None
             and result.session_id
         ):
-            self.project.update_meta(session_id=result.session_id)
+            self.project.update_meta(session_id=result.session_id, session_provider=provider)
         return result
 
     def _forward_build_events(self, offset: int) -> int:
@@ -364,8 +400,8 @@ class Workflow:
                     self._review()
                 self._set_state("done", "The model passed verification.")
                 return
-            summary = build.data.get("verify_summary") or build.error or "verification failed"
-            self.listener.on_log(summary, "verify")
+            summary = failure_report(build)
+            self.listener.on_log(summary.split("\n", 1)[0], "verify")
             if attempt > MAX_REPAIRS:
                 break
             self._set_state("repairing", f"Repair attempt {attempt} of {MAX_REPAIRS}.")
@@ -393,6 +429,8 @@ class Workflow:
         if not self.project.model_file.exists():
             raise ValueError("there is no model to change yet")
         copied = self._store_attachments(attachments or [])
+        restored_from = restored_from or self._restored_from
+        self._restored_from = None
         self._start(lambda: self._edit(request, restored_from, attachments=copied))
 
     def _store_attachments(self, files: list[Path]) -> list[Path]:
@@ -510,7 +548,7 @@ class Workflow:
         if build.ok:
             self._set_state("done", f"Rebuilt with {names}; all dimensions pass.")
         else:
-            summary = build.data.get("verify_summary") or build.error or "verification failed"
+            summary = failure_report(build).split("\n", 1)[0]
             self.listener.on_log(summary, "verify")
             self._set_state(
                 "failed",
@@ -624,3 +662,63 @@ class Workflow:
             timeout_s=self.build_timeout_s * 2,
         )
         return self._build(req, self.python)
+
+    def check_printability(
+        self, printer: tuple[float, float, float] | None = None, min_wall: float | None = None
+    ) -> BuildResult:
+        """3D printing advice for the current version (no AI)."""
+        version = current_version(self.project)
+        if version is None or not self.project.model_file.exists():
+            raise ValueError("there is no model to check")
+        opts: dict = {}
+        if printer:
+            opts["printer"] = list(printer)
+        if min_wall:
+            opts["min_wall"] = min_wall
+        req = BuildRequest(
+            model=self.project.model_file,
+            out_dir=self.project.internal_dir / "printability",
+            mesh=False,
+            printability=opts,
+            timeout_s=self.build_timeout_s * 2,
+        )
+        return self._build(req, self.python)
+
+    # --- version history ----------------------------------------------------
+
+    def restore(self, number: int) -> None:
+        """Make an old version current (as a new version), then build and verify it."""
+        from drawcad.core.versions import restore_version
+
+        if self.busy():
+            raise WorkflowBusy("another step is still running")
+        version = restore_version(self.project, number)
+        self._restored_from = f"{number:04d}"
+        self.listener.on_log(f"Restored version {number:04d} as {version.name}.", "app")
+        self._start(self._check_restored)
+
+    def _check_restored(self) -> None:
+        if not self.project.model_file.exists():
+            if self.project.analysis_file.exists():
+                analysis = load_analysis(self.project.analysis_file)
+                if analysis.is_ready_for_modeling():
+                    self._set_state("stopped", "Restored an analysis without a model.")
+                else:
+                    self._set_state("needs_input", "Restored an analysis with missing values.")
+            else:
+                self._set_state("new", "Restored a version without analysis or model.")
+            return
+        self._set_state("verifying", "Checking the restored version.")
+        build = self.check_current()
+        self.listener.on_result(build)
+        if build.ok:
+            self._set_state("done", "The restored version passes verification.")
+        else:
+            self.listener.on_log(failure_report(build).split("\n", 1)[0], "verify")
+            self._set_state("failed", "The restored version fails verification.")
+
+    def export_allowed(self) -> bool:
+        """Only a version that passed verification is exported."""
+        version = current_version(self.project)
+        result = version.result() if version else None
+        return bool(result and result.get("ok") and result.get("verify"))

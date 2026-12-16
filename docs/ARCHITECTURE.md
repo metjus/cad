@@ -595,7 +595,7 @@ Testy agent_runner bežia nad zaznamenanými `stream-json` výstupmi, takže CI 
 |---|---|
 | 1 (MVP) | kontrola prostredia, režim výkresu (PDF/PNG/JPG, viac strán), analýza, chýbajúce údaje (ručne/odhad/stop), modelovanie po prvkoch, overenie rozmerov a platnosti, prehliadač (rotácia, zoom, posun, rez, meranie), export STEP a STL, verzie na disku, inštalátor |
 | 2 (hotová) | živý režim v UI, render pohľadov, `draw_views` s prekryvom cez výkres, nezávislá kontrola, chat úpravy, editovateľná tabuľka rozmerov s rebuildom bez Claude |
-| 3 | režim fotky, 3MF/OBJ/GLB, kontrola tlačiteľnosti, UI histórie verzií |
+| 3 (hotová, 0.4.0) | režim fotky, 3MF/OBJ/GLB, kontrola tlačiteľnosti, UI histórie verzií, ChatGPT cez Codex CLI, nový vzhľad |
 
 Poradie práce vo fáze 1: (1) kostra repa, `cad` + `drawcad_kit` + overovač + `standards` + `measure` s testami na ručne písaných `model.py`; skills `reading-drawings`, `build123d-modeling`, `drawcad-contract`; (2) `agent_tools` MCP server; (3) `agent_runner` + kontrola prostredia; (4) UI a prehliadač; (5) inštalátor.
 
@@ -624,3 +624,56 @@ Poradie práce vo fáze 1: (1) kostra repa, `cad` + `drawcad_kit` + overovač + 
 - Úprava v tabuľke bez Claude: meniť sa dajú iba rozmery so značkou `[Dn]` v bloku parametrov. Odvodené rozmery bez vlastného parametra (napr. rozstup dier) sa po prebudovaní premerajú podľa svojho CHECK a zapíšu do analysis.json s poznámkou. Ak model po zmene nie je jedno platné teleso, zmena sa vráti.
 - Nezávislá kontrola: fáza `review` s nástrojmi `get_context`, `draw_views`, `render_views`, `report_review`; vlastná session (hlavná session projektu sa nemení); výsledok v `versions/NNNN/review.json`. Zapína sa v projekte prepínačom alebo tlačidlom.
 - Živý náhľad: prepínač v hlavičke projektu; vypnutý = 3D sa obnoví až po skončení behu.
+
+## 19. Verzia 0.4.0: ChatGPT, bezchybné modely, fáza 3, nový vzhľad (16. 12. 2026)
+
+### ChatGPT bez API (Codex CLI)
+
+Matthew chce, aby appka fungovala s Claude aj s predplateným ChatGPT a aby sa model dal
+vybrať zvlášť pre každú AI (pre ChatGPT predvolene GPT-6.3 Astra, id `gpt-6.3-astra`).
+
+- `agent_runner/codex_cli.py` je druhá implementácia `AgentRunner`. Spúšťa
+  `codex exec --json --sandbox read-only -C <projekt> --model … -c model_reasoning_effort=…
+  -c approval_policy="never" -c mcp_servers.drawcad.*=… [--image=…] [resume <id>] -`
+  s promptom na stdin. Codex je prihlásený účtom ChatGPT (`codex login`), premenné
+  `OPENAI_API_KEY` a pod. sa odstránia, prihlásenie API kľúčom appka odmietne.
+- Ten istý MCP server `drawcad` ako pri Claude: všetky zápisy a kontroly idú cez rovnaké
+  nástroje, takže obe AI musia prejsť tou istou validáciou a overením.
+- Codex nemá systémový prompt zo súboru ani skills: pred úlohu sa vloží `_common.md`, prompt
+  fázy, krátky „adaptér“ (ako čítať názvy nástrojov a obrázky) a texty skills, ktoré fáza
+  potrebuje. Pri analýze sa strany výkresu priložia ako `--image`.
+- Výstup `--json` (thread.started, item.*, turn.completed/failed, error) prekladá
+  `CodexParser` na tie isté `AgentEvent` ako pri Claude.
+- `project.json` si pamätá `session_provider`; pri zmene AI sa začne nová session a AI dostane
+  pokyn najprv si prečítať analýzu a model.
+- Nastavenia: `ai_provider`, `model`/`effort` (Claude), `chatgpt_model`/`chatgpt_effort`,
+  `codex_path`. `app/runners.make_runner` vytvorí runner podľa nich; zmena platí hneď.
+- Neoverené naživo: skutočný beh so skutočným Codex CLI (v CI je náhrada `fake_codex.py`).
+
+### Bezchybné modely
+
+| Vrstva | Kde | Čo robí |
+|---|---|---|
+| Čistenie zdroja | `cad/sanitize.py` | Markdown, CRLF, tabulátory, typografické znaky mimo reťazcov, chýbajúce importy |
+| Kontrakt a bezpečnosť | `cad/sanitize.py` | syntax s riadkom, povolené importy, zakázané volania, `build()`, `CHECKS` bez duplicít a neznámych kót |
+| Rady k chybám | `cad/hints.py` | typické chyby build123d/OCCT (zaoblenia, booleany, prázdne skice …) → rada pre AI |
+| Geometria | `cad/validity.py` | varovania (krátke hrany, úlomky plôch), liečenie (spojenie dotýkajúcich sa telies, ShapeFix) len pri nezmenenom objeme |
+| Oprava | `core/workflow.failure_report` | AI dostane chybu, traceback, problémy telesa a rady |
+| Export | `export/exporters.py`, `export/mesh.py` | iba overená verzia; každý súbor sa načíta späť a skontroluje, inak sa zmaže |
+
+### Fáza 3
+
+- Export STEP, STL, 3MF (vlastný zápis jadra 3MF v mm), OBJ, GLB (glTF 2.0, metre, Y hore).
+- Kontrola 3D tlače (`cad/printability.py`, nástroj `check_printability`, tlačidlo v UI):
+  rozmery vs. tlačiareň v najlepšej orientácii, najtenšia stena (lúče z bodov na plochách),
+  previsy nad 45°, malé diery. Iba rada, model nikdy nezhodí.
+- História verzií (okno History): zoznam, výsledok overenia, návrat = nová verzia + overenie;
+  ďalšia zmena cez chat AI povie, na ktorú verziu sa vrátilo.
+- Režim fotky: prepínač na úvodnej obrazovke, známy rozmer, pravidlá v `prompts/analysis.md`.
+
+### Nový vzhľad
+
+Tmavá „blueprint“ téma (`ui/style.qss`, `ui/theme.py`), logo (`ui/assets/logo.svg`, ikona
+okna, inštalátora a odkazov), úvodná obrazovka s mriežkou výkresu a veľkou plochou na
+pretiahnutie súborov, odznak AI s modelom v hlavičke, priebeh krokov projektu
+(Read › Your input › Model › Verify › Verified), okno nastavení s kartou pre každú AI.

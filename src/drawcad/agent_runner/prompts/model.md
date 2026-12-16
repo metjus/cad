@@ -22,3 +22,11 @@ After verify reports PASS, call `draw_views` once and compare each overlay with 
 If a line of the drawing has no model line on it (a missing chamfer, a hole on the wrong
 side, a step at another height), fix it, add a CHECK where possible and verify again. Use
 `render_views` when you want to see the whole shape.
+
+Before you finish, make sure that:
+
+- the model is one solid (every feature overlaps the body, no feature only touches it),
+- cuts extend slightly beyond the faces they open (no coincident faces in booleans),
+- `build` shows no warnings about tiny edges or slivers; if it does, a feature misses by a
+  hair: align it exactly with the parameters instead of rounded numbers,
+- every dimension of analysis.json has exactly one entry in CHECKS.

@@ -24,9 +24,14 @@ def default_projects_dir() -> Path:
 @dataclass
 class AppSettings:
     projects_dir: str = field(default_factory=lambda: str(default_projects_dir()))
+    ai_provider: str = "claude"  # "claude" (Claude Code) | "chatgpt" (Codex CLI, ChatGPT login)
     claude_path: str | None = None
-    model: str = "opus"
-    effort: str = "high"
+    model: str = "opus"  # Claude model
+    effort: str = "high"  # Claude effort
+    codex_path: str | None = None
+    chatgpt_model: str = "gpt-6.3-astra"
+    chatgpt_effort: str = "high"
+    printer_volume_mm: list[float] = field(default_factory=lambda: [256.0, 256.0, 256.0])
     build_timeout_s: float = 60.0
     recent_projects: list[str] = field(default_factory=list)
     check_updates: bool = True

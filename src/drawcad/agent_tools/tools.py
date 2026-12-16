@@ -16,8 +16,10 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from drawcad.cad.hints import hints_for
 from drawcad.cad.params import ParamsError, parse_params
 from drawcad.cad.runner import BuildRequest, BuildResult, run_build
+from drawcad.cad.sanitize import ModelSourceError, check_model_source, clean_model_source
 from drawcad.cad.standards import TABLES, StandardError, lookup
 from drawcad.core.analysis_schema import (
     Analysis,
@@ -41,6 +43,7 @@ _MODEL_TOOLS = (
     "render_views",
     "zoom_drawing",
     "lookup_standard",
+    "check_printability",
 )
 
 PHASE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -233,17 +236,25 @@ class ProjectTools:
 
     # --- model -----------------------------------------------------------
 
-    def _check_model_source(self, source: str) -> None:
+    def _check_model_source(self, source: str) -> tuple[str, list[str]]:
+        """Clean model.py (fences, typographic characters, imports) and check its contract.
+
+        Returns the cleaned source and notes for the AI (what was fixed, what is missing).
+        """
+        if not isinstance(source, str) or not source.strip():
+            raise ToolFailure("model.py is empty; send the whole file as source")
         if len(source.encode("utf-8")) > MAX_MODEL_BYTES:
             raise ToolFailure("model.py is too large")
+        try:
+            cleaned = clean_model_source(source)
+        except ModelSourceError as exc:
+            raise ToolFailure(str(exc)) from exc
+        source = cleaned.source
         try:
             params = parse_params(source)
         except ParamsError as exc:
             raise ToolFailure(f"model.py breaks the contract: {exc}") from exc
-        if "def build(" not in source:
-            raise ToolFailure("model.py must define build() returning the part")
-        if "CHECKS" not in source:
-            raise ToolFailure("model.py must define CHECKS")
+        known = None
         if self.project.analysis_file.exists():
             known = {d.id for d in load_analysis(self.project.analysis_file).dimensions}
             unknown = sorted({p.dim for p in params if p.dim and p.dim not in known})
@@ -251,13 +262,22 @@ class ProjectTools:
                 raise ToolFailure(
                     f"parameter tags refer to unknown dimensions: {', '.join(unknown)}"
                 )
+        try:
+            warnings = check_model_source(source, known)
+        except ModelSourceError as exc:
+            raise ToolFailure(f"model.py was not saved: {exc}") from exc
+        notes = [f"fixed: {f}" for f in cleaned.fixes] + [f"note: {w}" for w in warnings]
+        return source, notes
 
     def write_model(self, source: str, step: str) -> str:
         """Replace model.py completely."""
-        self._check_model_source(source)
+        source, notes = self._check_model_source(source)
         self.project.model_file.write_text(source, encoding="utf-8")
         version = create_version(self.project, step or "model")
-        return f"Saved model.py as version {version.name} ({step}). Call build to check it."
+        text = f"Saved model.py as version {version.name} ({step}). Call build to check it."
+        if notes:
+            text += "\n" + "\n".join(notes)
+        return text
 
     def edit_model(self, old_text: str, new_text: str, step: str) -> str:
         """Replace one exact occurrence of old_text in model.py."""
@@ -324,6 +344,8 @@ class ProjectTools:
             text = f"BUILD FAILED at stage '{data.get('stage')}': {data['error']}"
             if data.get("traceback"):
                 text += "\n" + data["traceback"]
+            for hint in hints_for(f"{data['error']}\n{data.get('traceback') or ''}"):
+                text += "\nHint: " + hint
             return text
         build = data["build"]
         size = ", ".join(f"{v:.3f}" for v in build["bbox"]["size"])
@@ -337,6 +359,15 @@ class ProjectTools:
             if validity["ok"]
             else "Solid problems: " + "; ".join(validity["errors"])
         )
+        if validity.get("healed"):
+            lines.append(
+                f"Note: the app {validity['healed']}. Fix model.py so this is not needed "
+                "(make features overlap instead of touching)."
+            )
+        for warning in validity.get("warnings") or []:
+            lines.append("Warning: " + warning)
+        if not validity["ok"]:
+            lines += ["Hint: " + h for h in hints_for("; ".join(validity["errors"]))]
         if data.get("verify_summary"):
             lines.append(data["verify_summary"])
         else:
@@ -352,6 +383,25 @@ class ProjectTools:
         result = self._build(require_analysis=True)
         self.project.append_event("verified", ok=result.ok)
         return self._describe(result)
+
+    def check_printability(self) -> str:
+        """3D printing advice for the current model (wall thickness, overhangs, size)."""
+        version = current_version(self.project)
+        if version is None or not self.project.model_file.exists():
+            raise ToolFailure("there is no model yet; use write_model first")
+        from drawcad.cad.printability import describe
+
+        req = BuildRequest(
+            model=self.project.model_file,
+            out_dir=self.project.internal_dir / "printability",
+            mesh=False,
+            printability={},
+            timeout_s=self.build_timeout_s * 2,
+        )
+        result = self._run(req, self.python)
+        if not result.data or result.data.get("error") or "printability" not in result.data:
+            return self._describe(result)
+        return describe(result.data["printability"])
 
     def measure(self, specs: list[dict]) -> str:
         """Measure the built model, e.g. [{"kind": "diameter", "params": {...}}]."""

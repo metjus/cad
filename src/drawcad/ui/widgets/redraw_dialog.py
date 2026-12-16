@@ -219,7 +219,7 @@ class RedrawDialog(QDialog):
             self.table.setItem(row, COL_NOTE, _ro(note))
             if not item.certain:
                 for c in (COL_ID, COL_KIND, COL_NOTE):
-                    self.table.item(row, c).setForeground(QColor("#b42318"))
+                    self.table.item(row, c).setForeground(QColor("#f87171"))
         self.table.blockSignals(False)
         self._update_status()
 

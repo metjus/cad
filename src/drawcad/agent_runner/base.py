@@ -116,6 +116,12 @@ class EnvironmentStatus:
 
 
 class AgentRunner(ABC):
+    provider: str = "claude"  # "claude" | "chatgpt"; sessions of one provider can't be resumed
+    display_name: str = "Claude"  # shown in the UI, e.g. "Claude is reading the drawing"
+
+    def open_login(self, status: EnvironmentStatus) -> None:  # noqa: B027 - optional hook
+        """Open the sign-in of the agent CLI (a console window)."""
+
     @abstractmethod
     def check_environment(self) -> EnvironmentStatus: ...
 

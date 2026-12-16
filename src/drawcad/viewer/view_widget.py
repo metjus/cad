@@ -67,8 +67,8 @@ class ModelViewer(QWidget):
 
         self.vtk = QVTKRenderWindowInteractor(self)
         self.renderer = vtkRenderer()
-        self.renderer.SetBackground(0.96, 0.97, 0.98)
-        self.renderer.SetBackground2(0.83, 0.86, 0.9)
+        self.renderer.SetBackground(0.043, 0.071, 0.125)  # bottom: the app background
+        self.renderer.SetBackground2(0.13, 0.19, 0.29)  # top
         self.renderer.GradientBackgroundOn()
         self.vtk.GetRenderWindow().AddRenderer(self.renderer)
         light_kit = vtkLightKit()

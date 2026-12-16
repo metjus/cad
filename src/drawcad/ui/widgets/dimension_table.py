@@ -8,10 +8,11 @@ from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget, QTab
 
 from drawcad.core.analysis_schema import Analysis, Dimension
 from drawcad.ui import strings_en as S
+from drawcad.ui import theme
 
-ESTIMATED_BG = QColor("#fde7cf")
-FAIL_BG = QColor("#f8d4d2")
-CHANGED_BG = QColor("#dcebfa")
+ESTIMATED_BG = QColor(theme.ESTIMATED_BG)
+FAIL_BG = QColor(theme.FAIL_BG)
+CHANGED_BG = QColor(theme.CHANGED_BG)
 VALUE_COLUMN = 2
 
 
@@ -85,7 +86,7 @@ class DimensionTable(QTableWidget):
         self._filling = True
         try:
             dim = self._row_dim(item.row())
-            item.setBackground(CHANGED_BG if dim in changed else QColor(Qt.GlobalColor.white))
+            item.setBackground(CHANGED_BG if dim in changed else QColor(theme.ROW_BG))
         finally:
             self._filling = False
         self.changes_changed.emit(changed)

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -31,9 +32,10 @@ from drawcad.app.settings import AppSettings
 from drawcad.core.analysis_schema import Analysis, load_analysis
 from drawcad.core.project import Project
 from drawcad.core.versions import current_version, get_version
-from drawcad.core.workflow import EditError, Workflow, WorkflowBusy
+from drawcad.core.workflow import EditError, Workflow, WorkflowBusy, describe_printability
 from drawcad.ui import strings_en as S
 from drawcad.ui.bridge import WorkflowBridge
+from drawcad.ui.widgets.brand import StepPipeline
 from drawcad.ui.widgets.compare_dialog import CompareDialog
 from drawcad.ui.widgets.dimension_table import DimensionTable
 from drawcad.ui.widgets.drop import (
@@ -42,6 +44,7 @@ from drawcad.ui.widgets.drop import (
     DropGroupBox,
     install_paste_shortcut,
 )
+from drawcad.ui.widgets.history_dialog import HistoryDialog
 from drawcad.ui.widgets.issue_card import IssueCard
 from drawcad.ui.widgets.step_log import StepLog
 from drawcad.viewer.view_widget import ModelViewer
@@ -71,6 +74,7 @@ def open_in_explorer(path: Path) -> None:
 class ProjectScreen(QWidget):
     back_requested = Signal()
     _export_done = Signal(object, str)
+    _print_done = Signal(object)
 
     def __init__(
         self,
@@ -111,7 +115,7 @@ class ProjectScreen(QWidget):
         splitter.setStretchFactor(0, 2)
         splitter.setStretchFactor(1, 5)
         splitter.setStretchFactor(2, 4)
-        splitter.setSizes([300, 760, 560])
+        splitter.setSizes([280, 680, 660])
         root.addWidget(splitter, 1)
 
         bridge.state_changed.connect(self._on_state)
@@ -119,6 +123,7 @@ class ProjectScreen(QWidget):
         bridge.version_built.connect(self._on_version_built)
         bridge.result.connect(lambda _r: self._refresh_table())
         self._export_done.connect(self._on_export_done)
+        self._print_done.connect(self._on_print_done)
         self.refresh()
 
     # --- layout ----------------------------------------------------------
@@ -131,9 +136,13 @@ class ProjectScreen(QWidget):
         back = QPushButton(S.BACK_HOME)
         back.clicked.connect(self.back_requested)
         row.addWidget(back)
+        back.setObjectName("ghost")
         self.title = QLabel(self.project.load_meta().name)
         self.title.setObjectName("h2")
         row.addWidget(self.title)
+        row.addSpacing(16)
+        self.pipeline = StepPipeline()
+        row.addWidget(self.pipeline)
         self.state_label = QLabel("")
         self.state_label.setObjectName("stateLabel")
         row.addWidget(self.state_label, 1)
@@ -155,7 +164,11 @@ class ProjectScreen(QWidget):
         self.cancel_button = QPushButton(S.CANCEL)
         self.cancel_button.clicked.connect(self.workflow.cancel)
         row.addWidget(self.cancel_button)
+        self.history_button = QPushButton(S.HISTORY)
+        self.history_button.clicked.connect(self.open_history)
+        row.addWidget(self.history_button)
         folder = QPushButton(S.OPEN_FOLDER)
+        folder.setObjectName("ghost")
         folder.clicked.connect(lambda: open_in_explorer(self.project.root))
         row.addWidget(folder)
         return bar
@@ -228,20 +241,26 @@ class ProjectScreen(QWidget):
 
         self.export_box = QGroupBox(S.EXPORT_TITLE)
         eb = QHBoxLayout(self.export_box)
-        step = QPushButton(S.EXPORT_STEP)
-        step.clicked.connect(lambda: self._export("step"))
-        eb.addWidget(step)
-        eb.addSpacing(12)
-        eb.addWidget(QLabel(S.EXPORT_QUALITY))
+        self.export_format = QComboBox()
+        for key, label in S.EXPORT_FORMATS.items():
+            self.export_format.addItem(label, key)
+        self.export_format.currentIndexChanged.connect(self._on_format)
+        eb.addWidget(self.export_format, 2)
+        self.quality_label = QLabel(S.EXPORT_QUALITY)
+        eb.addWidget(self.quality_label)
         self.quality = QComboBox()
         for key, label in S.EXPORT_QUALITIES.items():
             self.quality.addItem(label, key)
         self.quality.setCurrentIndex(1)
-        eb.addWidget(self.quality)
-        stl = QPushButton(S.EXPORT_STL)
-        stl.clicked.connect(lambda: self._export("stl"))
-        eb.addWidget(stl)
-        eb.addStretch(1)
+        eb.addWidget(self.quality, 1)
+        export = QPushButton(S.EXPORT_BUTTON)
+        export.setObjectName("primary")
+        export.clicked.connect(lambda: self._export(self.export_format.currentData()))
+        eb.addWidget(export)
+        self.print_button = QPushButton(S.PRINT_CHECK)
+        self.print_button.clicked.connect(self._print_check)
+        eb.addWidget(self.print_button)
+        self._on_format()
         col.addWidget(self.export_box)
         return side
 
@@ -315,7 +334,7 @@ class ProjectScreen(QWidget):
         self.retry_model = QPushButton(S.RETRY_MODEL)
         self.retry_model.setObjectName("primary")
         self.retry_model.clicked.connect(lambda: self._safe(self.workflow.start_modeling))
-        self.fix_button = QPushButton(S.FIX_WITH_CLAUDE)
+        self.fix_button = QPushButton(S.FIX_WITH_AI)
         self.fix_button.setObjectName("primary")
         self.fix_button.clicked.connect(lambda: self._safe(self.workflow.start_repair))
         row.addStretch(1)
@@ -347,6 +366,8 @@ class ProjectScreen(QWidget):
     def _on_state(self, state: str, message: str) -> None:
         self._state = state
         self.state_label.setText(S.STATE_TEXT.get(state, state))
+        self.pipeline.set_state(state)
+        self.history_button.setEnabled(state not in RUNNING)
         self.state_message.setText(message)
         running = state in RUNNING
         has_model = self._has_model()
@@ -519,6 +540,9 @@ class ProjectScreen(QWidget):
         if version is None:
             return
         quality = self.quality.currentData()
+        if not self.workflow.export_allowed():
+            self.log.add(S.EXPORT_NOT_VERIFIED, "error")
+            return
         default = self.project.exports_dir / f"{self.project.root.name}-v{version.name}.{fmt}"
         path, _ = QFileDialog.getSaveFileName(self, S.SAVE_AS, str(default), f"*.{fmt}")
         if not path:
@@ -530,8 +554,60 @@ class ProjectScreen(QWidget):
 
         threading.Thread(target=run, daemon=True).start()
 
+    def _on_format(self) -> None:
+        mesh = self.export_format.currentData() != "step"
+        self.quality.setVisible(mesh)
+        self.quality_label.setVisible(mesh)
+
     def _on_export_done(self, result, path: str) -> None:
         if result.ok:
             self.log.add(S.EXPORT_DONE.format(path=path), "result")
+            for check in (result.data.get("export_checks") or {}).values():
+                if "triangles" in check:
+                    detail = (
+                        f"{check['triangles']} triangles, watertight, volume within "
+                        f"{check['volume_deviation_pct']:.2f} % of the solid"
+                    )
+                else:
+                    detail = "re-imported as one valid solid with the same volume"
+                self.log.add(S.EXPORT_CHECKED.format(detail=detail), "result")
         else:
             self.log.add(S.EXPORT_FAILED.format(error=result.error), "error")
+
+    # --- 3D print check and history -----------------------------------------
+
+    def _print_check(self) -> None:
+        self.print_button.setEnabled(False)
+        self.log.add(S.PRINT_RUNNING, "app")
+        printer = tuple(self.settings.printer_volume_mm)
+
+        def run() -> None:
+            try:
+                result = self.workflow.check_printability(printer)
+            except (ValueError, OSError) as exc:
+                result = exc
+            self._print_done.emit(result)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_print_done(self, result) -> None:
+        self.print_button.setEnabled(True)
+        if isinstance(result, Exception):
+            self.log.add(str(result), "error")
+            return
+        report = (result.data or {}).get("printability")
+        if not report:
+            self.log.add(S.EXPORT_FAILED.format(error=result.error), "error")
+            return
+        text = describe_printability(report)
+        self.log.add(text, "result" if report["ok"] else "verify")
+        box = QMessageBox(self)
+        box.setWindowTitle(S.PRINT_TITLE)
+        box.setIcon(QMessageBox.Icon.Information if report["ok"] else QMessageBox.Icon.Warning)
+        box.setText(text)
+        box.exec()
+
+    def open_history(self) -> None:
+        dialog = HistoryDialog(self.project, self)
+        dialog.restore_requested.connect(lambda n: self._safe(lambda: self.workflow.restore(n)))
+        dialog.exec()

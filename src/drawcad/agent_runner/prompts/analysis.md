@@ -21,3 +21,21 @@ model anything in this phase.
 
 Your final message: one short paragraph with the number of dimensions and features found and
 the blocking issues, in plain language.
+
+## Photo mode
+
+When `get_context` says `mode: photo`, the input is a photo of a real object, not a drawing.
+Set `approximate: true`. There are no printed dimensions, so:
+
+- Take the scale from the known dimension in the task (`known_dimension`). Measure every other
+  size in pixels against it and give the value with `source: estimated`, a `confidence` and a
+  `reasoning` that names what you measured against. Without a known dimension, estimate the
+  scale from a standard object in the picture (a ruler, a coin, a screw, a standard thread)
+  and say so in a warning issue.
+- Correct for perspective: measure along edges that face the camera; a size on a receding face
+  is shortened.
+- Holes, threads and slots: snap to standard sizes with `lookup_standard` (clearance holes,
+  metric threads) when the estimate is within 10 % of one, and say so in the reasoning.
+- Every estimated value that drives the shape is a dimension; nothing is a blocking issue only
+  because it is estimated. Use a blocking issue only for what cannot be seen at all (for
+  example the back side of the part).

@@ -29,19 +29,21 @@ DisableReadyPage=yes
 CloseApplications=force
 RestartApplications=no
 UninstallDisplayName=DrawCAD {#AppVersion}
-UninstallDisplayIcon={app}\runtime\pythonw.exe
+UninstallDisplayIcon={app}\drawcad.ico
+SetupIconFile={#SourceRoot}\packaging\windows\drawcad.ico
 
 [Files]
 Source: "{#StageDir}\runtime\*"; DestDir: "{app}\runtime"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "{#SourceRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}\packaging\windows\drawcad.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
 ; a new version replaces the old runtime completely
 Type: filesandordirs; Name: "{app}\runtime"
 
 [Icons]
-Name: "{group}\DrawCAD"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-I -m drawcad"; WorkingDir: "{userdocs}"
-Name: "{userdesktop}\DrawCAD"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-I -m drawcad"; WorkingDir: "{userdocs}"; Tasks: desktopicon
+Name: "{group}\DrawCAD"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-I -m drawcad"; WorkingDir: "{userdocs}"; IconFilename: "{app}\drawcad.ico"
+Name: "{userdesktop}\DrawCAD"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-I -m drawcad"; WorkingDir: "{userdocs}"; IconFilename: "{app}\drawcad.ico"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked

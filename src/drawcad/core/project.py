@@ -53,6 +53,7 @@ class ProjectMeta(BaseModel):
     note: str = ""
     state: State = "new"
     session_id: str | None = None
+    session_provider: str | None = None  # "claude" | "chatgpt": whose session session_id is
     current_version: int | None = None
     known_dimension: str | None = None  # photo mode: e.g. "overall height 85 mm"
     enhanced: bool = False  # input pages were enhanced; analysis must not re-create them

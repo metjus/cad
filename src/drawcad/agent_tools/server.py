@@ -131,6 +131,14 @@ def create_server(tools: ProjectTools) -> MCPServer:
         return tools.verify()
 
     @register(
+        "check_printability",
+        "Check the current model for FDM 3D printing: fits the printer, thinnest wall, "
+        "overhangs, tiny holes. Advice only; use it when the user prints the part.",
+    )
+    def check_printability() -> str:
+        return tools.check_printability()
+
+    @register(
         "measure",
         'Measure the current model. Each spec is {"kind": ..., "params": '
         "...} with the same kinds as drawcad_kit.check: bbox {axis}, diameter/radius "

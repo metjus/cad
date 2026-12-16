@@ -1,24 +1,45 @@
 # DrawCAD
 
-Windows desktop app that turns a technical drawing into an exact, parametric
-3D model. The modelling is done by the locally installed Claude Code CLI
-(`claude -p`), signed in with the user's Claude subscription. The app never
-calls the Anthropic API and never uses an API key.
+<img src="docs/logo.png" width="96" align="right" alt="DrawCAD logo">
 
-Status: **phase 2.** Phase 1 (drawing to verified model, viewer, STEP/STL,
-installer) is done. Phase 2 adds:
+Windows desktop app that turns a technical drawing (or a photo) into an exact,
+parametric 3D model. The modelling is done by an AI assistant you already pay for,
+through its official command line tool and your subscription login. The app never
+calls an AI API and never uses an API key.
 
-- `draw_views`: 2D views with hidden lines in the drawing's projection, drawn over
-  the drawing's own view region, with a proportion check; Claude uses it after
-  verification, and the user sees it with "Compare with drawing".
-- `render_views`: shaded images of the model for Claude.
-- Editable dimension table: change a value, "Apply changes" rewrites the
-  parameter and rebuilds and verifies without Claude; derived dimensions follow.
-  A change that breaks the solid is undone.
-- Changes in words ("Ask Claude for a change") and "Fix with Claude".
-- Optional independent check: a separate Claude session that sees only the
-  drawing and the model's views (not `model.py`) and reports differences.
-- "Live preview" switch: update the 3D view after every build, or only at the end.
+| AI | Tool | Sign-in | Default model |
+|---|---|---|---|
+| Claude | Claude Code (`claude -p`) | Claude Pro, Max, Team, Enterprise | `opus` |
+| ChatGPT | Codex CLI (`codex exec`) | ChatGPT Plus, Pro, Business, Edu, Enterprise | `gpt-6.3-astra` |
+
+Choose the AI in Settings (or click the AI badge at the top right); each AI keeps its own
+model and reasoning effort. A project can switch AI: the new one starts a fresh session and
+reads the analysis and model first.
+
+Status: **0.4.0, phases 1 to 3 done.**
+
+- Phase 1: drawing to verified model, viewer, STEP/STL, installer.
+- Phase 2: overlay of the model on the drawing, editable dimension table, chat changes,
+  independent check, live preview.
+- Phase 3 (0.4.0): ChatGPT support, photo mode, 3MF/OBJ/GLB export, 3D print check,
+  version history with restore, new look and logo.
+
+### How DrawCAD keeps the models free of errors
+
+1. Every `model.py` the AI sends is cleaned (Markdown fences, typographic quotes and
+   minus signs, tabs, missing imports) and checked before it is saved: syntax, the
+   parameter block, `build()`, one `CHECKS` entry per dimension, and only geometry code
+   (no file, network or process access).
+2. Every build checks the solid: one valid closed body with positive volume, plus warnings
+   for slivers and tiny edges (features that miss each other by a hair). Touching bodies or
+   small tolerance problems are healed automatically only when the volume stays the same.
+3. Every dimension of the drawing is measured on the solid (max. 0.01 mm). The app repeats
+   this check itself after the AI finishes and sends failures back with the traceback and a
+   hint for the likely cause (up to 3 repair rounds).
+4. Only a verified version can be exported, and every exported file is read back:
+   STEP must re-import as one valid solid with the same volume; STL, 3MF, OBJ and GLB must be
+   watertight, consistently oriented and enclose the solid's volume. A file that fails is
+   deleted, never handed over.
 
 ## Architecture
 
@@ -28,11 +49,11 @@ Full design (in Slovak): [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 |---|---|
 | `src/drawcad/ui` | PySide6 windows and widgets, English UI, no logic |
 | `src/drawcad/core` | workflow state machine, project folder, versions, `analysis.json` schema |
-| `src/drawcad/agent_runner` | starts and parses `claude -p` (stream-json); replaceable |
+| `src/drawcad/agent_runner` | starts and parses `claude -p` (stream-json) and `codex exec --json`; replaceable |
 | `src/drawcad/agent_tools` | MCP server `drawcad` that Claude Code uses to write and check the model |
 | `src/drawcad/cad` | CAD worker process, parameters, measuring, verification, ISO standards |
 | `src/drawcad/viewer` | VTK 3D viewer |
-| `src/drawcad/export` | STEP, STL (later 3MF, OBJ, GLB) |
+| `src/drawcad/export` | STEP, STL, 3MF, OBJ, GLB, each checked after writing |
 | `src/drawcad_kit` | small library imported by generated `model.py` files |
 
 The flow: drawing → `analysis.json` (dimension table, features, missing data)
