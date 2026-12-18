@@ -677,3 +677,28 @@ Tmavá „blueprint“ téma (`ui/style.qss`, `ui/theme.py`), logo (`ui/assets/l
 okna, inštalátora a odkazov), úvodná obrazovka s mriežkou výkresu a veľkou plochou na
 pretiahnutie súborov, odznak AI s modelom v hlavičke, priebeh krokov projektu
 (Read › Your input › Model › Verify › Verified), okno nastavení s kartou pre každú AI.
+
+### Nastavenia, export logu a hlásenie chyby (18. 12. 2026)
+
+- Nastavenia majú tri karty (`ui/widgets/settings_dialog.py`):
+  - **AI assistant**: karta pre Claude aj ChatGPT so stavom prihlásenia (kontrola beží
+    na pozadí cez `check_environment` danej AI), tlačidlá Sign in a Test connection,
+    model zo zoznamu (dá sa aj napísať iné id), náročnosť uvažovania, cesta k programu.
+  - **Modelling**: zobrazované jednotky (mm/in) a počet desatinných miest (len zobrazenie
+    v tabuľke kót a pri meraní; model a exporty sú vždy v mm), predvolená všeobecná
+    tolerancia (doplní sa do analýzy, keď ju výkres neuvádza, a zapíše sa do krokov),
+    predvolený formát exportu a jemnosť siete.
+  - **General**: priečinok projektov, časový limit stavby, kontrola aktualizácií pri štarte,
+    vzhľad tmavý/svetlý a veľkosť písma (`theme.stylesheet(name, font_scale)`; svetlá téma je
+    ten istý `style.qss` s farbami cez `LIGHT_MAP`).
+  Nastavenia tlačiarne sa zámerne nepridávali (3D tlač rieši používateľ inde).
+- **Export log** (hlavička okna): jeden zip (`core/diagnostics.build_report`) so správou
+  (verzia, systém, AI a model, stav prihlásenia, kroky, posledná chyba stavby), nastaveniami,
+  `project.json`, `analysis.json`, `model.py`, posledných 5 verzií, logmi AI (do 8 MB),
+  udalosťami a promptmi. Vstupné výkresy a exporty sa nepribaľujú. Kroky sa priebežne
+  zapisujú aj do `logs/steps.log`.
+- **Hlásenie chyby v modeli**: v chate zaškrtávadlo „This is a mistake in the model“ a
+  tlačidlo „Attach 3D view“ (snímka aktuálneho 3D pohľadu). Úloha `tasks.mistake_task`
+  berie popis ako nápovedu, nie fakt: AI si miesto priblíži na výkrese, porovná s modelom
+  (`draw_views`, `render_views`, `measure`), pri zle prečítanej kóte najprv opraví analýzu
+  a skončí správou „Fixed: …“ alebo „Not a mistake: …“ s odkazom na pohľad a kótu výkresu.

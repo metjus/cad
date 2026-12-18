@@ -486,3 +486,40 @@ def test_failure_report_has_traceback_and_hints():
     )
     text = failure_report(build)
     assert "line 20" in text and "Hint: Fillets and chamfers" in text
+
+
+def test_reported_mistake_is_checked_against_the_drawing(project, tmp_path):
+    good = (FIXTURES / "model.py").read_text(encoding="utf-8")
+    claude, rec = EditingClaude([good]), Recorder()
+    wf = _finished_project(project, claude, rec)
+    shot = tmp_path / "view.png"
+    shot.write_bytes(b"\x89PNG fake")
+    wf.start_edit("the hole on the left should be further up", attachments=[shot], mistake=True)
+    wf.wait(90)
+    assert wf.state == "done", rec.logs
+    prompt = claude.jobs[-1].prompt
+    assert "reports a mistake" in prompt and "not a verified fact" in prompt
+    assert "'Fixed:'" in prompt and "'Not a mistake:'" in prompt
+    assert any(
+        kind == "user" and text.startswith("Possible mistake: the hole on the left")
+        for kind, text in rec.logs
+    )
+
+
+class NoToleranceClaude(ScriptedClaude):
+    def analysis(self, job):
+        data = missing_analysis()
+        data["drawing"]["general_tolerance"] = None
+        self._tools(job).write_analysis(data)
+        return "No general tolerance on the drawing."
+
+
+def test_default_tolerance_fills_a_missing_one(project):
+    claude, rec = NoToleranceClaude([]), Recorder()
+    wf = Workflow(project, claude, rec, default_tolerance="ISO 2768-f")
+    wf.start_analysis()
+    wf.wait(30)
+    assert "ISO 2768-f" in claude.jobs[0].prompt
+    analysis = load_analysis(project.analysis_file)
+    assert analysis.drawing.general_tolerance == "ISO 2768-f"
+    assert any("ISO 2768-f" in text for _, text in rec.logs)

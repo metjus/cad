@@ -68,7 +68,7 @@ class BlueprintBackground(QWidget):
         p = QPainter(self)
         r = self.rect()
         bg = QLinearGradient(0, 0, 0, r.height())
-        bg.setColorAt(0, QColor("#0d1628"))
+        bg.setColorAt(0, QColor(theme.PAPER_TOP))
         bg.setColorAt(1, QColor(theme.BG))
         p.fillRect(r, bg)
         glow = QRadialGradient(r.width() * 0.22, r.height() * 0.2, max(r.width(), 1) * 0.55)
@@ -79,8 +79,8 @@ class BlueprintBackground(QWidget):
         glow2.setColorAt(0, QColor(124, 92, 255, 30))
         glow2.setColorAt(1, QColor(124, 92, 255, 0))
         p.fillRect(r, glow2)
-        fine = QPen(QColor(61, 220, 255, 14))
-        coarse = QPen(QColor(61, 220, 255, 30))
+        fine = QPen(QColor(*theme.GRID, 14 if theme.current == "dark" else 18))
+        coarse = QPen(QColor(*theme.GRID, 30 if theme.current == "dark" else 34))
         step = 24
         for i, x in enumerate(range(0, r.width(), step)):
             p.setPen(coarse if i % 5 == 0 else fine)

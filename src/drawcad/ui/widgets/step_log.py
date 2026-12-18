@@ -9,8 +9,6 @@ from PySide6.QtWidgets import QListWidget, QListWidgetItem
 
 from drawcad.ui import theme
 
-KIND_COLOURS = theme.LOG_COLOURS
-
 
 class StepLog(QListWidget):
     def __init__(self, parent=None):
@@ -24,6 +22,9 @@ class StepLog(QListWidget):
         for i, line in enumerate(text.strip().splitlines() or [""]):
             stamp = datetime.now().strftime("%H:%M:%S") if i == 0 else "        "
             item = QListWidgetItem(f"{stamp}  {line}")
-            item.setForeground(QColor(KIND_COLOURS.get(kind, theme.TEXT)))
+            item.setForeground(QColor(theme.LOG_COLOURS.get(kind, theme.TEXT)))
             self.addItem(item)
         self.scrollToBottom()
+
+    def lines(self) -> list[str]:
+        return [self.item(i).text() for i in range(self.count())]

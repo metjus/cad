@@ -159,8 +159,10 @@ class Workflow:
         build_timeout_s: float = 60.0,
         builder: Callable[[BuildRequest, str | None], BuildResult] = run_build,
         independent_review: bool = False,
+        default_tolerance: str | None = None,
     ):
         self.independent_review = independent_review
+        self.default_tolerance = default_tolerance  # for drawings without a general tolerance
         self.project = project
         self.runner = runner
         self.listener = listener or NullListener()
@@ -343,7 +345,9 @@ class Workflow:
                 "unreadable; a PDF or a scan at 300 dpi gives better results.",
                 "verify",
             )
-        result = self._run_agent("analysis", tasks.analysis_task(self.project))
+        result = self._run_agent(
+            "analysis", tasks.analysis_task(self.project, self.default_tolerance)
+        )
         if self._agent_failed(result):
             return
         if not self.project.analysis_file.exists():
@@ -353,6 +357,16 @@ class Workflow:
 
     def _after_analysis(self) -> None:
         analysis = load_analysis(self.project.analysis_file)
+        if self.default_tolerance and not analysis.drawing.general_tolerance:
+            data = analysis.model_dump()
+            data["drawing"]["general_tolerance"] = self.default_tolerance
+            analysis = Analysis.model_validate(data)
+            save_analysis(analysis, self.project.analysis_file)
+            self.listener.on_log(
+                f"The drawing gives no general tolerance; using your default "
+                f"{self.default_tolerance}.",
+                "app",
+            )
         if any(i.resolution and i.resolution.method == "stopped" for i in analysis.issues):
             self._set_state("stopped", "Modelling stopped because of missing data.")
         elif analysis.is_ready_for_modeling():
@@ -421,9 +435,11 @@ class Workflow:
         request: str,
         restored_from: str | None = None,
         attachments: list[Path] | None = None,
+        mistake: bool = False,
     ) -> None:
-        """A change described in words (chat), optionally with pictures; Claude edits, then the
-        usual verification."""
+        """A change described in words (chat), optionally with pictures; the AI edits, then the
+        usual verification. mistake=True: the user reports an error and suggests where; the
+        AI checks it against the drawing before it changes anything."""
         if not request.strip():
             raise ValueError("describe the change")
         if not self.project.model_file.exists():
@@ -431,7 +447,7 @@ class Workflow:
         copied = self._store_attachments(attachments or [])
         restored_from = restored_from or self._restored_from
         self._restored_from = None
-        self._start(lambda: self._edit(request, restored_from, attachments=copied))
+        self._start(lambda: self._edit(request, restored_from, attachments=copied, mistake=mistake))
 
     def _store_attachments(self, files: list[Path]) -> list[Path]:
         """Copy pictures into the project, where Claude may read them and they stay on record."""
@@ -456,13 +472,21 @@ class Workflow:
         restored_from: str | None,
         log_text: str | None = None,
         attachments: list[Path] | None = None,
+        mistake: bool = False,
     ) -> None:
         self._set_state("editing")
         line = log_text or request.strip()
+        if mistake:
+            line = "Possible mistake: " + line
         if attachments:
             line += f"  [{len(attachments)} picture{'s' if len(attachments) > 1 else ''} attached]"
         self.listener.on_log(line, "user")
-        result = self._run_agent("edit", tasks.edit_task(request, restored_from, attachments))
+        task = (
+            tasks.mistake_task(request, restored_from, attachments)
+            if mistake
+            else tasks.edit_task(request, restored_from, attachments)
+        )
+        result = self._run_agent("edit", task)
         if self._agent_failed(result):
             return
         self._verify_and_repair()

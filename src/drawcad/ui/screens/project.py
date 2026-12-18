@@ -120,10 +120,12 @@ class ProjectScreen(QWidget):
 
         bridge.state_changed.connect(self._on_state)
         bridge.log.connect(self.log.add)
+        bridge.log.connect(self._write_step_log)
         bridge.version_built.connect(self._on_version_built)
         bridge.result.connect(lambda _r: self._refresh_table())
         self._export_done.connect(self._on_export_done)
         self._print_done.connect(self._on_print_done)
+        self.apply_appearance()
         self.refresh()
 
     # --- layout ----------------------------------------------------------
@@ -229,7 +231,15 @@ class ProjectScreen(QWidget):
         chat.addWidget(send)
         chat_col.addLayout(chat)
         self.attachments = AttachmentStrip(lambda: self.project.internal_dir / "pasted")
+        self.attach_view = QPushButton(S.CHAT_ATTACH_VIEW)
+        self.attach_view.setToolTip(S.CHAT_ATTACH_VIEW_TIP)
+        self.attach_view.clicked.connect(self._attach_3d_view)
+        self.attachments.layout().insertWidget(1, self.attach_view)
         chat_col.addWidget(self.attachments)
+        self.mistake = QCheckBox(S.CHAT_MISTAKE)
+        self.mistake.setToolTip(S.CHAT_MISTAKE_TIP)
+        self.mistake.toggled.connect(self._on_mistake_toggled)
+        chat_col.addWidget(self.mistake)
         self.chat_box.files_dropped.connect(self.attachments.add)
         install_paste_shortcut(self.chat_input, self.attachments)
         col.addWidget(self.chat_box)
@@ -244,14 +254,19 @@ class ProjectScreen(QWidget):
         self.export_format = QComboBox()
         for key, label in S.EXPORT_FORMATS.items():
             self.export_format.addItem(label, key)
+        self.export_format.setCurrentIndex(
+            max(0, self.export_format.findData(self.settings.export_format))
+        )
         self.export_format.currentIndexChanged.connect(self._on_format)
+        self.export_format.currentIndexChanged.connect(self._remember_export)
         eb.addWidget(self.export_format, 2)
         self.quality_label = QLabel(S.EXPORT_QUALITY)
         eb.addWidget(self.quality_label)
         self.quality = QComboBox()
         for key, label in S.EXPORT_QUALITIES.items():
             self.quality.addItem(label, key)
-        self.quality.setCurrentIndex(1)
+        self.quality.setCurrentIndex(max(0, self.quality.findData(self.settings.export_quality)))
+        self.quality.currentIndexChanged.connect(self._remember_export)
         eb.addWidget(self.quality, 1)
         export = QPushButton(S.EXPORT_BUTTON)
         export.setObjectName("primary")
@@ -520,12 +535,15 @@ class ProjectScreen(QWidget):
         if not text:
             return
         try:
-            self.workflow.start_edit(text, attachments=self.attachments.files())
+            self.workflow.start_edit(
+                text, attachments=self.attachments.files(), mistake=self.mistake.isChecked()
+            )
         except (WorkflowBusy, ValueError) as exc:
             self.log.add(str(exc), "error")
             return
         self.chat_input.clear()
         self.attachments.clear()
+        self.mistake.setChecked(False)
 
     def _compare(self) -> None:
         dialog = CompareDialog(
@@ -611,3 +629,52 @@ class ProjectScreen(QWidget):
         dialog = HistoryDialog(self.project, self)
         dialog.restore_requested.connect(lambda n: self._safe(lambda: self.workflow.restore(n)))
         dialog.exec()
+
+    # --- settings that change how things look ---------------------------------
+
+    def apply_appearance(self) -> None:
+        from drawcad.ui import theme
+
+        self.table.set_units(self.settings.units, self.settings.decimals)
+        self.viewer.set_units(self.settings.units, self.settings.decimals)
+        self.viewer.set_background(theme.VIEWER_BOTTOM, theme.VIEWER_TOP)
+        self._refresh_table()
+
+    def _remember_export(self) -> None:
+        self.settings.export_format = self.export_format.currentData()
+        self.settings.export_quality = self.quality.currentData()
+        self.settings.save()
+
+    def _write_step_log(self, text: str, kind: str) -> None:
+        """Keep the step log on disk too, so it survives a restart and goes into a report."""
+        from datetime import datetime
+
+        try:
+            self.project.logs_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with (self.project.logs_dir / "steps.log").open("a", encoding="utf-8") as f:
+                for line in text.strip().splitlines() or [""]:
+                    f.write(f"{stamp} [{kind}] {line}\n")
+        except OSError:
+            pass
+
+    # --- chat: pointing at a mistake -------------------------------------------
+
+    def _on_mistake_toggled(self, on: bool) -> None:
+        self.chat_input.setPlaceholderText(S.CHAT_MISTAKE_PLACEHOLDER if on else S.CHAT_PLACEHOLDER)
+        self.chat_input.viewport().update()
+
+    def _attach_3d_view(self) -> None:
+        """A screenshot of the 3D view as the user sees it now (rotated, cut, measured)."""
+        from datetime import datetime
+
+        folder = self.project.internal_dir / "pasted"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"view-{datetime.now().strftime('%Y%m%d-%H%M%S')}.png"
+        try:
+            self.viewer.snapshot(path)
+        except Exception as exc:  # no OpenGL context, nothing shown yet
+            self.log.add(f"{S.CHAT_ATTACH_VIEW_FAILED} ({exc})", "error")
+            return
+        if path.exists():
+            self.attachments.add([path])

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -131,6 +134,11 @@ class MainWindow(QMainWindow):
         self.ai_badge.setToolTip(S.AI_BADGE_TIP)
         self.ai_badge.clicked.connect(self.open_settings)
         row.addWidget(self.ai_badge)
+        log = QPushButton(S.EXPORT_LOG)
+        log.setObjectName("ghost")
+        log.setToolTip(S.EXPORT_LOG_TIP)
+        log.clicked.connect(self.export_log)
+        row.addWidget(log)
         settings = QPushButton(S.SETTINGS)
         settings.setObjectName("ghost")
         settings.clicked.connect(self.open_settings)
@@ -152,13 +160,87 @@ class MainWindow(QMainWindow):
         self.env_screen.set_ai(name, other)
 
     def open_settings(self) -> None:
-        dialog = SettingsDialog(self.settings, self)
+        dialog = SettingsDialog(
+            self.settings,
+            self,
+            status_check=self._status_for if self.runner_factory else None,
+            sign_in=self._sign_in_for if self.runner_factory else None,
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         changed = dialog.apply()
         self.settings.save()
+        self.apply_appearance()
+        if self.workflow is not None:
+            self.workflow.default_tolerance = self.settings.default_tolerance or None
         if changed:
             self.apply_runner_settings()
+
+    def _runner_for(self, provider: str, draft: AppSettings) -> AgentRunner:
+        return self.runner_factory(dataclasses.replace(draft, ai_provider=provider))
+
+    def _status_for(self, provider: str, draft: AppSettings) -> EnvironmentStatus:
+        """Runs in a worker thread of the settings dialog."""
+        return self._runner_for(provider, draft).check_environment()
+
+    def _sign_in_for(self, provider: str, draft: AppSettings) -> None:
+        runner = self._runner_for(provider, draft)
+        status = runner.check_environment()
+        if not status.executable:
+            raise RuntimeError(status.message)
+        runner.open_login(status)
+
+    def apply_appearance(self) -> None:
+        """Theme and text size from the settings, for the whole app."""
+        from drawcad.ui import theme
+
+        theme.set_theme(self.settings.theme)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(theme.stylesheet(self.settings.theme, self.settings.font_scale))
+        if self.project_screen is not None:
+            self.project_screen.apply_appearance()
+        self.update()
+
+    # --- problem report --------------------------------------------------
+
+    def export_log(self) -> None:
+        """Save one zip with everything needed to understand a problem."""
+        from drawcad.core.diagnostics import build_report
+
+        project = self.workflow.project if self.workflow is not None else None
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        name = f"DrawCAD-report-{project.root.name if project else 'app'}-{stamp}.zip"
+        start = Path.home() / "Desktop"
+        if not start.is_dir():
+            start = Path.home()
+        path, _ = QFileDialog.getSaveFileName(
+            self, S.EXPORT_LOG_TITLE, str(start / name), S.EXPORT_LOG_FILTER
+        )
+        if not path:
+            return
+        status = self.environment
+        ai_status = (
+            f"{self.ai_name()} ({self._ai_model()}): "
+            + (status.message if status is not None else "not checked")
+            + (f", version {status.version}" if status is not None and status.version else "")
+        )
+        step_log = None
+        if self.project_screen is not None and project is not None:
+            step_log = self.project_screen.log.lines()
+        try:
+            target = build_report(
+                Path(path),
+                project=project,
+                settings=dataclasses.asdict(self.settings),
+                ai_status=ai_status,
+                step_log=step_log,
+            )
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            QMessageBox.warning(self, S.APP_NAME, S.EXPORT_LOG_FAILED.format(error=exc))
+            return
+        self.statusBar().showMessage(S.EXPORT_LOG_DONE.format(path=target))
+        QMessageBox.information(self, S.APP_NAME, S.EXPORT_LOG_DONE.format(path=target))
 
     def _switch_ai(self) -> None:
         self.settings.ai_provider = (
@@ -308,6 +390,7 @@ class MainWindow(QMainWindow):
             bridge,
             python=sys.executable,
             build_timeout_s=self.settings.build_timeout_s,
+            default_tolerance=self.settings.default_tolerance or None,
         )
         # a run that was interrupted (app closed) cannot continue: show it as stopped
         if project.load_meta().state in (

@@ -32,6 +32,13 @@ class AppSettings:
     chatgpt_model: str = "gpt-6.3-astra"
     chatgpt_effort: str = "high"
     printer_volume_mm: list[float] = field(default_factory=lambda: [256.0, 256.0, 256.0])
+    units: str = "mm"  # how the dimension table and measurements show lengths: "mm" | "in"
+    decimals: int = 3  # decimals of measured values
+    default_tolerance: str = "ISO 2768-m"  # used when the drawing gives no general tolerance
+    export_format: str = "step"  # preselected in the export box
+    export_quality: str = "standard"  # mesh quality for STL, 3MF, OBJ, GLB
+    theme: str = "dark"  # "dark" | "light"
+    font_scale: float = 1.0  # 0.9 small, 1.0 normal, 1.15 large, 1.3 extra large
     build_timeout_s: float = 60.0
     recent_projects: list[str] = field(default_factory=list)
     check_updates: bool = True

@@ -59,7 +59,8 @@ QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     background: #0e1626; color: #e6edf7; border: 1px solid #24344f; border-radius: 8px; padding: 5px 8px;
     selection-background-color: #2f6f8a; }
 QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: #3ddcff; }
-QComboBox::drop-down { border: none; width: 22px; }
+QComboBox::drop-down { border: none; width: 24px; }
+QComboBox::down-arrow { image: url(ARROW_DOWN); width: 12px; height: 12px; }
 QComboBox QAbstractItemView { background: #111a2b; border: 1px solid #24344f; selection-background-color: #1d3a55; }
 QCheckBox, QRadioButton { spacing: 8px; }
 QCheckBox::indicator, QRadioButton::indicator { width: 16px; height: 16px; border: 1px solid #3b4d6b; background: #0e1626; }

@@ -16,6 +16,14 @@ Choose the AI in Settings (or click the AI badge at the top right); each AI keep
 model and reasoning effort. A project can switch AI: the new one starts a fresh session and
 reads the analysis and model first.
 
+Settings also show whether each AI is signed in (with Sign in and Test connection), and hold
+the units shown (mm or inch), the default general tolerance, the default export format and
+mesh quality, update checks, a light or dark look and the text size. **Export log** in the
+header saves one zip with everything needed to look into a problem. To point out a mistake
+in a finished model, tick "This is a mistake in the model" in the chat, describe where, and
+attach a picture or the current 3D view: the AI checks it against the drawing before it
+changes anything.
+
 Status: **0.4.0, phases 1 to 3 done.**
 
 - Phase 1: drawing to verified model, viewer, STEP/STL, installer.

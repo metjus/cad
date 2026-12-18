@@ -214,6 +214,16 @@ class ModelViewer(QWidget):
     def render(self) -> None:
         self.vtk.GetRenderWindow().Render()
 
+    def set_background(self, bottom: tuple, top: tuple) -> None:
+        self.renderer.SetBackground(*bottom)
+        self.renderer.SetBackground2(*top)
+        self.render()
+
+    def set_units(self, units: str, decimals: int) -> None:
+        """How measured distances are shown: "mm" or "in"."""
+        self._units = units if units in ("mm", "in") else "mm"
+        self._decimals = max(0, min(6, int(decimals)))
+
     def snapshot(self, path: Path) -> None:
         """Save the 3D view as PNG (also used for screenshots in tests)."""
         from vtkmodules.vtkIOImage import vtkPNGWriter
@@ -320,12 +330,13 @@ class ModelViewer(QWidget):
             a, b = self._measure_points
             delta = b - a
             self._add_line(a, b)
-            text = S.MEASURE_RESULT.format(
-                d=float(np.linalg.norm(delta)),
-                dx=abs(delta[0]),
-                dy=abs(delta[1]),
-                dz=abs(delta[2]),
-            )
+            units = getattr(self, "_units", "mm")
+            factor = 1 / 25.4 if units == "in" else 1.0
+            n = getattr(self, "_decimals", 3)
+            d, dx, dy, dz = (float(v) * factor for v in (np.linalg.norm(delta), *np.abs(delta)))
+            text = S.MEASURE_RESULT.format(d=d, dx=dx, dy=dy, dz=dz)
+            if units != "mm" or n != 3:
+                text = f"Distance {d:.{n}f} {units}   dX {dx:.{n}f}   dY {dy:.{n}f}   dZ {dz:.{n}f}"
             self.measure_label.setText(text)
             self.measured.emit(text)
         else:

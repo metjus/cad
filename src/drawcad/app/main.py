@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,12 +19,14 @@ def main(argv: list[str] | None = None) -> int:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DrawCAD.DrawCAD")
     app = QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName(S.APP_NAME)
-    app.setStyleSheet((Path(__file__).parents[1] / "ui" / "style.qss").read_text(encoding="utf-8"))
 
+    from drawcad.ui import theme
     from drawcad.ui.widgets.brand import app_icon
 
     app.setWindowIcon(app_icon())
     settings = AppSettings.load()
+    theme.set_theme(settings.theme)
+    app.setStyleSheet(theme.stylesheet(settings.theme, settings.font_scale))
     window = MainWindow(settings, make_runner(settings), runner_factory=make_runner)
     window.show()
     return app.exec()

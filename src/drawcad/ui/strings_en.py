@@ -162,6 +162,30 @@ SETTINGS_TIMEOUT = "Build time limit (s)"
 SETTINGS_PRINTER = "3D printer build volume (mm)"
 SETTINGS_BROWSE = "Browse..."
 SETTINGS_SAVE = "Save"
+SETTINGS_STATUS_UNKNOWN = "Not checked yet"
+SETTINGS_STATUS_CHECKING = "Checking..."
+SETTINGS_STATUS_OK = "Signed in ({method}), version {version}"
+SETTINGS_STATUS_MISSING = "Not installed. See the setup screen for how to install it."
+SETTINGS_SIGN_IN_TIP = "Opens the sign-in of this AI; finish it in the browser window that opens"
+SETTINGS_SIGN_IN_STARTED = "Sign-in opened. Finish it in the browser, then click Test connection."
+SETTINGS_TEST = "Test connection"
+SETTINGS_TEST_TIP = "Checks that the program is installed and signed in with your subscription"
+SETTINGS_MODELLING = "Modelling"
+SETTINGS_UNITS = "Units shown"
+SETTINGS_DECIMALS = "Decimal places"
+SETTINGS_TOLERANCE = "Default general tolerance"
+SETTINGS_TOLERANCE_NONE = "None (only what the drawing says)"
+SETTINGS_TOLERANCE_TIP = "Used when the drawing does not name a general tolerance standard"
+SETTINGS_EXPORT_FORMAT = "Default export format"
+SETTINGS_EXPORT_QUALITY = "Default mesh quality (STL, 3MF, OBJ, GLB)"
+SETTINGS_EXPORT_QUALITY_TIP = "Finer meshes follow curves more closely but make bigger files"
+SETTINGS_UNITS_NOTE = (
+    "Models are always built and exported in millimetres; units only change what you see."
+)
+SETTINGS_UPDATES = "Updates"
+SETTINGS_UPDATES_LABEL = "Check for updates when DrawCAD starts"
+SETTINGS_THEME = "Appearance"
+SETTINGS_FONT = "Text size"
 AI_BADGE = "{ai}  {model}"
 AI_BADGE_TIP = "AI assistant and model. Click to change."
 EXPORT_QUALITY = "Mesh quality"
@@ -265,6 +289,30 @@ CHAT_ATTACH_TIP = (
     "Add a photo, sketch or screenshot that the AI should look at. "
     "You can also drop images here or paste one with Ctrl+V."
 )
+CHAT_ATTACH_VIEW = "Attach 3D view"
+CHAT_ATTACH_VIEW_TIP = (
+    "Adds a picture of the 3D view exactly as you see it now. Turn, cut or measure the model "
+    "first so the wrong place is visible."
+)
+CHAT_ATTACH_VIEW_FAILED = "The 3D view could not be captured"
+CHAT_MISTAKE = "This is a mistake in the model: check it against the drawing"
+CHAT_MISTAKE_TIP = (
+    "The AI treats your text as a hint where the model may be wrong, checks that place on "
+    "the drawing, fixes it if the drawing confirms it, and tells you if it is not a mistake."
+)
+CHAT_MISTAKE_PLACEHOLDER = (
+    "Where do you think the model is wrong? e.g. 'the left hole should be 8 mm from the edge, "
+    "see the front view' or 'this pocket goes through on the drawing'"
+)
+EXPORT_LOG = "Export log"
+EXPORT_LOG_TIP = (
+    "Saves one zip file with the step log, the AI logs, the model and the settings, "
+    "to send when something goes wrong"
+)
+EXPORT_LOG_TITLE = "Save problem report"
+EXPORT_LOG_FILTER = "Zip file (*.zip)"
+EXPORT_LOG_DONE = "Problem report saved: {path}"
+EXPORT_LOG_FAILED = "The problem report could not be saved: {error}"
 CHAT_ATTACH_REMOVE = "Remove this picture"
 
 QUALITY_TITLE = "Low quality drawing"
