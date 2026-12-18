@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -31,9 +32,10 @@ from drawcad.app.settings import AppSettings
 from drawcad.core.analysis_schema import Analysis, load_analysis
 from drawcad.core.project import Project
 from drawcad.core.versions import current_version, get_version
-from drawcad.core.workflow import EditError, Workflow, WorkflowBusy
+from drawcad.core.workflow import EditError, Workflow, WorkflowBusy, describe_printability
 from drawcad.ui import strings_en as S
 from drawcad.ui.bridge import WorkflowBridge
+from drawcad.ui.widgets.brand import StepPipeline
 from drawcad.ui.widgets.compare_dialog import CompareDialog
 from drawcad.ui.widgets.dimension_table import DimensionTable
 from drawcad.ui.widgets.drop import (
@@ -42,6 +44,7 @@ from drawcad.ui.widgets.drop import (
     DropGroupBox,
     install_paste_shortcut,
 )
+from drawcad.ui.widgets.history_dialog import HistoryDialog
 from drawcad.ui.widgets.issue_card import IssueCard
 from drawcad.ui.widgets.step_log import StepLog
 from drawcad.viewer.view_widget import ModelViewer
@@ -71,6 +74,7 @@ def open_in_explorer(path: Path) -> None:
 class ProjectScreen(QWidget):
     back_requested = Signal()
     _export_done = Signal(object, str)
+    _print_done = Signal(object)
 
     def __init__(
         self,
@@ -111,14 +115,17 @@ class ProjectScreen(QWidget):
         splitter.setStretchFactor(0, 2)
         splitter.setStretchFactor(1, 5)
         splitter.setStretchFactor(2, 4)
-        splitter.setSizes([300, 760, 560])
+        splitter.setSizes([280, 680, 660])
         root.addWidget(splitter, 1)
 
         bridge.state_changed.connect(self._on_state)
         bridge.log.connect(self.log.add)
+        bridge.log.connect(self._write_step_log)
         bridge.version_built.connect(self._on_version_built)
         bridge.result.connect(lambda _r: self._refresh_table())
         self._export_done.connect(self._on_export_done)
+        self._print_done.connect(self._on_print_done)
+        self.apply_appearance()
         self.refresh()
 
     # --- layout ----------------------------------------------------------
@@ -131,9 +138,13 @@ class ProjectScreen(QWidget):
         back = QPushButton(S.BACK_HOME)
         back.clicked.connect(self.back_requested)
         row.addWidget(back)
+        back.setObjectName("ghost")
         self.title = QLabel(self.project.load_meta().name)
         self.title.setObjectName("h2")
         row.addWidget(self.title)
+        row.addSpacing(16)
+        self.pipeline = StepPipeline()
+        row.addWidget(self.pipeline)
         self.state_label = QLabel("")
         self.state_label.setObjectName("stateLabel")
         row.addWidget(self.state_label, 1)
@@ -155,7 +166,11 @@ class ProjectScreen(QWidget):
         self.cancel_button = QPushButton(S.CANCEL)
         self.cancel_button.clicked.connect(self.workflow.cancel)
         row.addWidget(self.cancel_button)
+        self.history_button = QPushButton(S.HISTORY)
+        self.history_button.clicked.connect(self.open_history)
+        row.addWidget(self.history_button)
         folder = QPushButton(S.OPEN_FOLDER)
+        folder.setObjectName("ghost")
         folder.clicked.connect(lambda: open_in_explorer(self.project.root))
         row.addWidget(folder)
         return bar
@@ -216,7 +231,15 @@ class ProjectScreen(QWidget):
         chat.addWidget(send)
         chat_col.addLayout(chat)
         self.attachments = AttachmentStrip(lambda: self.project.internal_dir / "pasted")
+        self.attach_view = QPushButton(S.CHAT_ATTACH_VIEW)
+        self.attach_view.setToolTip(S.CHAT_ATTACH_VIEW_TIP)
+        self.attach_view.clicked.connect(self._attach_3d_view)
+        self.attachments.layout().insertWidget(1, self.attach_view)
         chat_col.addWidget(self.attachments)
+        self.mistake = QCheckBox(S.CHAT_MISTAKE)
+        self.mistake.setToolTip(S.CHAT_MISTAKE_TIP)
+        self.mistake.toggled.connect(self._on_mistake_toggled)
+        chat_col.addWidget(self.mistake)
         self.chat_box.files_dropped.connect(self.attachments.add)
         install_paste_shortcut(self.chat_input, self.attachments)
         col.addWidget(self.chat_box)
@@ -228,20 +251,31 @@ class ProjectScreen(QWidget):
 
         self.export_box = QGroupBox(S.EXPORT_TITLE)
         eb = QHBoxLayout(self.export_box)
-        step = QPushButton(S.EXPORT_STEP)
-        step.clicked.connect(lambda: self._export("step"))
-        eb.addWidget(step)
-        eb.addSpacing(12)
-        eb.addWidget(QLabel(S.EXPORT_QUALITY))
+        self.export_format = QComboBox()
+        for key, label in S.EXPORT_FORMATS.items():
+            self.export_format.addItem(label, key)
+        self.export_format.setCurrentIndex(
+            max(0, self.export_format.findData(self.settings.export_format))
+        )
+        self.export_format.currentIndexChanged.connect(self._on_format)
+        self.export_format.currentIndexChanged.connect(self._remember_export)
+        eb.addWidget(self.export_format, 2)
+        self.quality_label = QLabel(S.EXPORT_QUALITY)
+        eb.addWidget(self.quality_label)
         self.quality = QComboBox()
         for key, label in S.EXPORT_QUALITIES.items():
             self.quality.addItem(label, key)
-        self.quality.setCurrentIndex(1)
-        eb.addWidget(self.quality)
-        stl = QPushButton(S.EXPORT_STL)
-        stl.clicked.connect(lambda: self._export("stl"))
-        eb.addWidget(stl)
-        eb.addStretch(1)
+        self.quality.setCurrentIndex(max(0, self.quality.findData(self.settings.export_quality)))
+        self.quality.currentIndexChanged.connect(self._remember_export)
+        eb.addWidget(self.quality, 1)
+        export = QPushButton(S.EXPORT_BUTTON)
+        export.setObjectName("primary")
+        export.clicked.connect(lambda: self._export(self.export_format.currentData()))
+        eb.addWidget(export)
+        self.print_button = QPushButton(S.PRINT_CHECK)
+        self.print_button.clicked.connect(self._print_check)
+        eb.addWidget(self.print_button)
+        self._on_format()
         col.addWidget(self.export_box)
         return side
 
@@ -315,7 +349,7 @@ class ProjectScreen(QWidget):
         self.retry_model = QPushButton(S.RETRY_MODEL)
         self.retry_model.setObjectName("primary")
         self.retry_model.clicked.connect(lambda: self._safe(self.workflow.start_modeling))
-        self.fix_button = QPushButton(S.FIX_WITH_CLAUDE)
+        self.fix_button = QPushButton(S.FIX_WITH_AI)
         self.fix_button.setObjectName("primary")
         self.fix_button.clicked.connect(lambda: self._safe(self.workflow.start_repair))
         row.addStretch(1)
@@ -347,6 +381,8 @@ class ProjectScreen(QWidget):
     def _on_state(self, state: str, message: str) -> None:
         self._state = state
         self.state_label.setText(S.STATE_TEXT.get(state, state))
+        self.pipeline.set_state(state)
+        self.history_button.setEnabled(state not in RUNNING)
         self.state_message.setText(message)
         running = state in RUNNING
         has_model = self._has_model()
@@ -499,12 +535,15 @@ class ProjectScreen(QWidget):
         if not text:
             return
         try:
-            self.workflow.start_edit(text, attachments=self.attachments.files())
+            self.workflow.start_edit(
+                text, attachments=self.attachments.files(), mistake=self.mistake.isChecked()
+            )
         except (WorkflowBusy, ValueError) as exc:
             self.log.add(str(exc), "error")
             return
         self.chat_input.clear()
         self.attachments.clear()
+        self.mistake.setChecked(False)
 
     def _compare(self) -> None:
         dialog = CompareDialog(
@@ -519,6 +558,9 @@ class ProjectScreen(QWidget):
         if version is None:
             return
         quality = self.quality.currentData()
+        if not self.workflow.export_allowed():
+            self.log.add(S.EXPORT_NOT_VERIFIED, "error")
+            return
         default = self.project.exports_dir / f"{self.project.root.name}-v{version.name}.{fmt}"
         path, _ = QFileDialog.getSaveFileName(self, S.SAVE_AS, str(default), f"*.{fmt}")
         if not path:
@@ -530,8 +572,109 @@ class ProjectScreen(QWidget):
 
         threading.Thread(target=run, daemon=True).start()
 
+    def _on_format(self) -> None:
+        mesh = self.export_format.currentData() != "step"
+        self.quality.setVisible(mesh)
+        self.quality_label.setVisible(mesh)
+
     def _on_export_done(self, result, path: str) -> None:
         if result.ok:
             self.log.add(S.EXPORT_DONE.format(path=path), "result")
+            for check in (result.data.get("export_checks") or {}).values():
+                if "triangles" in check:
+                    detail = (
+                        f"{check['triangles']} triangles, watertight, volume within "
+                        f"{check['volume_deviation_pct']:.2f} % of the solid"
+                    )
+                else:
+                    detail = "re-imported as one valid solid with the same volume"
+                self.log.add(S.EXPORT_CHECKED.format(detail=detail), "result")
         else:
             self.log.add(S.EXPORT_FAILED.format(error=result.error), "error")
+
+    # --- 3D print check and history -----------------------------------------
+
+    def _print_check(self) -> None:
+        self.print_button.setEnabled(False)
+        self.log.add(S.PRINT_RUNNING, "app")
+        printer = tuple(self.settings.printer_volume_mm)
+
+        def run() -> None:
+            try:
+                result = self.workflow.check_printability(printer)
+            except (ValueError, OSError) as exc:
+                result = exc
+            self._print_done.emit(result)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_print_done(self, result) -> None:
+        self.print_button.setEnabled(True)
+        if isinstance(result, Exception):
+            self.log.add(str(result), "error")
+            return
+        report = (result.data or {}).get("printability")
+        if not report:
+            self.log.add(S.EXPORT_FAILED.format(error=result.error), "error")
+            return
+        text = describe_printability(report)
+        self.log.add(text, "result" if report["ok"] else "verify")
+        box = QMessageBox(self)
+        box.setWindowTitle(S.PRINT_TITLE)
+        box.setIcon(QMessageBox.Icon.Information if report["ok"] else QMessageBox.Icon.Warning)
+        box.setText(text)
+        box.exec()
+
+    def open_history(self) -> None:
+        dialog = HistoryDialog(self.project, self)
+        dialog.restore_requested.connect(lambda n: self._safe(lambda: self.workflow.restore(n)))
+        dialog.exec()
+
+    # --- settings that change how things look ---------------------------------
+
+    def apply_appearance(self) -> None:
+        from drawcad.ui import theme
+
+        self.table.set_units(self.settings.units, self.settings.decimals)
+        self.viewer.set_units(self.settings.units, self.settings.decimals)
+        self.viewer.set_background(theme.VIEWER_BOTTOM, theme.VIEWER_TOP)
+        self._refresh_table()
+
+    def _remember_export(self) -> None:
+        self.settings.export_format = self.export_format.currentData()
+        self.settings.export_quality = self.quality.currentData()
+        self.settings.save()
+
+    def _write_step_log(self, text: str, kind: str) -> None:
+        """Keep the step log on disk too, so it survives a restart and goes into a report."""
+        from datetime import datetime
+
+        try:
+            self.project.logs_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with (self.project.logs_dir / "steps.log").open("a", encoding="utf-8") as f:
+                for line in text.strip().splitlines() or [""]:
+                    f.write(f"{stamp} [{kind}] {line}\n")
+        except OSError:
+            pass
+
+    # --- chat: pointing at a mistake -------------------------------------------
+
+    def _on_mistake_toggled(self, on: bool) -> None:
+        self.chat_input.setPlaceholderText(S.CHAT_MISTAKE_PLACEHOLDER if on else S.CHAT_PLACEHOLDER)
+        self.chat_input.viewport().update()
+
+    def _attach_3d_view(self) -> None:
+        """A screenshot of the 3D view as the user sees it now (rotated, cut, measured)."""
+        from datetime import datetime
+
+        folder = self.project.internal_dir / "pasted"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"view-{datetime.now().strftime('%Y%m%d-%H%M%S')}.png"
+        try:
+            self.viewer.snapshot(path)
+        except Exception as exc:  # no OpenGL context, nothing shown yet
+            self.log.add(f"{S.CHAT_ATTACH_VIEW_FAILED} ({exc})", "error")
+            return
+        if path.exists():
+            self.attachments.add([path])

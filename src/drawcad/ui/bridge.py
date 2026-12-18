@@ -65,6 +65,8 @@ def describe_event(event: AgentEvent) -> tuple[str, str]:
         if first.startswith(("BUILD", "PASS", "FAIL", "Saved")):
             return first, "result"
         return "", ""
+    if isinstance(event, Retry) and not event.max_retries:
+        return S.RETRY_SIMPLE.format(error=event.error), "error"
     if isinstance(event, Retry):
         return (
             S.RETRY_TEXT.format(

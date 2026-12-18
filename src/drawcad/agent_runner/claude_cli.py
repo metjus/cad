@@ -41,7 +41,12 @@ from drawcad.agent_runner.base import (
     Finished,
     SessionStarted,
 )
-from drawcad.agent_runner.environment import check_environment, clean_environment, find_claude
+from drawcad.agent_runner.environment import (
+    check_environment,
+    clean_environment,
+    find_claude,
+    open_login_console,
+)
 from drawcad.agent_runner.stream_parser import parse_line
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -173,6 +178,39 @@ def _kill_tree(proc: subprocess.Popen) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
 
 
+def spawn(
+    cmd: list[str], project_dir: Path, job: AgentJob, env: dict[str, str]
+) -> tuple[subprocess.Popen, Path]:
+    """Start an agent CLI in the project folder with the prompt on stdin."""
+    logs = project_dir / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    log_file = logs / f"agent-{stamp}-{job.phase}.jsonl"
+
+    kwargs: dict = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(
+        cmd,
+        cwd=project_dir,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        **kwargs,
+    )
+    assert proc.stdin is not None
+    proc.stdin.write(job.prompt)
+    proc.stdin.close()
+    return proc, log_file
+
+
 class ClaudeRun(AgentRun):
     def __init__(
         self,
@@ -180,7 +218,11 @@ class ClaudeRun(AgentRun):
         job: AgentJob,
         log_file: Path,
         on_event: Callable[[AgentEvent], None],
+        parser: Callable[[str], list[AgentEvent]] = parse_line,
+        agent_name: str = "Claude Code",
     ):
+        self._parse = parser
+        self._agent_name = agent_name
         self._proc = proc
         self._job = job
         self._log_file = log_file
@@ -210,11 +252,11 @@ class ClaudeRun(AgentRun):
             for line in self._proc.stdout:
                 log.write(line)
                 log.flush()
-                for event in parse_line(line):
+                for event in self._parse(line):
                     self._emit(event)
                     if isinstance(event, SessionStarted) and not event.tools_ok:
                         self._abort_reason = (
-                            "The DrawCAD tools did not start inside Claude Code "
+                            f"The DrawCAD tools did not start inside {self._agent_name} "
                             f"({event.detail}). See the log for details."
                         )
                         _kill_tree(self._proc)
@@ -240,10 +282,13 @@ class ClaudeRun(AgentRun):
             )
         if finished is None:
             tail = "\n".join(self._stderr.strip().splitlines()[-20:])
+            last_error = getattr(self._parse, "last_error", None)
+            if last_error:
+                tail = f"{last_error}\n{tail}".strip()
             return AgentResult(
                 False,
                 session,
-                f"Claude Code stopped without a result (exit code {exit_code}).\n{tail}",
+                f"{self._agent_name} stopped without a result (exit code {exit_code}).\n{tail}",
                 exit_code=exit_code,
                 events=self._events,
             )
@@ -276,6 +321,10 @@ class ClaudeCliRunner(AgentRunner):
     def check_environment(self) -> EnvironmentStatus:
         return check_environment(self.settings.executable)
 
+    def open_login(self, status: EnvironmentStatus) -> None:
+        if status.executable:
+            open_login_console(status.executable)
+
     def start(self, job: AgentJob, on_event: Callable[[AgentEvent], None]) -> AgentRun:
         exe: str | list[str] | None = self.settings.command or find_claude(self.settings.executable)
         if exe is None:
@@ -285,32 +334,5 @@ class ClaudeCliRunner(AgentRunner):
         system_prompt = write_system_prompt(project_dir, job.phase)
         cmd = build_command(exe, job, self.settings, mcp_config, system_prompt)
 
-        logs = project_dir / "logs"
-        logs.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        log_file = logs / f"agent-{stamp}-{job.phase}.jsonl"
-
-        kwargs: dict = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = (
-                subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-            )
-        else:
-            kwargs["start_new_session"] = True
-        proc = subprocess.Popen(
-            cmd,
-            cwd=project_dir,
-            env=clean_environment(),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            **kwargs,
-        )
-        assert proc.stdin is not None
-        proc.stdin.write(job.prompt)
-        proc.stdin.close()
+        proc, log_file = spawn(cmd, project_dir, job, clean_environment())
         return ClaudeRun(proc, job, log_file, on_event)

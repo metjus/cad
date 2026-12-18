@@ -165,3 +165,35 @@ def test_project_create_copies_inputs(tmp_path, bracket_dir):
     again = Project.create(tmp_path, "Držiak motora", inputs=[])
     assert again.root.name.endswith("_drziak-motora-2")
     shutil.rmtree(again.root)
+
+
+def test_write_model_cleans_chat_output_and_rejects_unsafe_code(project, analysis, model_source):
+    ProjectTools(project, "analysis").write_analysis(analysis)
+    tools = ProjectTools(project, "model")
+    body = model_source.replace("from build123d import *\n", "").replace(
+        "from drawcad_kit import check, feature\n", ""
+    )
+    chat = "Here is the model:\r\n```python\r\n" + body.replace("\n", "\r\n") + "```\r\n"
+    text = tools.write_model(chat, "pasted")
+    assert "fixed: removed the Markdown code fence" in text
+    assert "fixed: added 'from build123d import *'" in text
+    saved = project.model_file.read_text(encoding="utf-8")
+    assert saved.startswith("from build123d import *") and "```" not in saved
+    assert "PASS: 7/7" in tools.verify()
+
+    with pytest.raises(ToolFailure, match="import of 'subprocess'"):
+        tools.write_model("import subprocess\n" + model_source, "bad")
+    with pytest.raises(ToolFailure, match="syntax error on line"):
+        tools.write_model(model_source.replace("def build()", "def build("), "bad")
+    assert project.model_file.read_text(encoding="utf-8") == saved  # nothing bad was saved
+
+
+def test_build_reports_hints_for_known_errors(project, analysis, model_source):
+    ProjectTools(project, "analysis").write_analysis(analysis)
+    tools = ProjectTools(project, "model")
+    broken = model_source.replace(
+        "    return p.part", "    return p.part.fillet(50, p.part.edges())"
+    )
+    tools.write_model(broken, "fillet")
+    text = tools.build()
+    assert text.startswith("BUILD FAILED") and "Hint:" in text

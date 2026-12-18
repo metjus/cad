@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3ddcff"/>
+      <stop offset="1" stop-color="#7c5cff"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.75"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
+  <g stroke="#ffffff" stroke-opacity="0.18" stroke-width="1">
+    <path d="M4 36H124M4 68H124M4 100H124M36 4V124M68 4V124M100 4V124"/>
+  </g>
+  <!-- isometric block: the 3D result -->
+  <path d="M64 26 L98 45 L64 64 L30 45 Z" fill="url(#top)"/>
+  <path d="M30 45 L64 64 L64 102 L30 83 Z" fill="#ffffff" fill-opacity="0.55"/>
+  <path d="M98 45 L64 64 L64 102 L98 83 Z" fill="#ffffff" fill-opacity="0.32"/>
+  <path d="M64 26 L98 45 L98 83 L64 102 L30 83 L30 45 Z M30 45 L64 64 L98 45 M64 64 V102"
+        fill="none" stroke="#0b1220" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- the hole drawn from the drawing -->
+  <ellipse cx="64" cy="45" rx="9" ry="5" fill="#0b1220" fill-opacity="0.85"/>
+  <!-- dimension line: the drawing -->
+  <path d="M22 112 H106 M22 107 V117 M106 107 V117" stroke="#0b1220" stroke-width="3" stroke-linecap="round"/>
+</svg>

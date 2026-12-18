@@ -22,6 +22,7 @@ result.json:
     "verify_summary": str | null,
     "mesh": {...} | null,
     "exports": {"step": "path", ...},
+    "export_checks": {"step": {"ok", "problems", ...}, ...},   # round trip of each file
     "measurements": [{"spec": {...}, "value": float} | {"spec": {...}, "error": str}] | null,
     "views": [{view, id, model_size_mm, png, overlay?, coverage_pct?, mm_per_px?, ...}] | null
   }
@@ -115,6 +116,7 @@ def _parse_export(spec: str) -> tuple[str, str, Path]:
 
 def run(args: argparse.Namespace) -> dict:
     from drawcad.cad.params import ParamsError, apply_overrides, parse_params
+    from drawcad.export.exporters import ExportError
 
     result: dict = {
         "ok": False,
@@ -160,6 +162,13 @@ def run(args: argparse.Namespace) -> dict:
         from drawcad.cad.validity import check_validity
 
         validity = check_validity(part)
+        if not validity.ok:  # e.g. two solids that only touch, or a tiny gap OCCT can close
+            from drawcad.cad.validity import heal
+
+            healed, how = heal(part)
+            if healed is not None:
+                part, validity = healed, check_validity(healed)
+                validity.healed = how
         result["validity"] = validity.to_dict()
         ok = validity.ok
 
@@ -192,6 +201,19 @@ def run(args: argparse.Namespace) -> dict:
 
             specs = json.loads(Path(args.views).read_text(encoding="utf-8"))
             result["views"] = draw_views(part, specs, out / "views")
+        if args.printability:
+            from drawcad.cad.printability import DEFAULT_PRINTER_MM, MIN_WALL_MM, check_printability
+
+            opts = json.loads(Path(args.printability).read_text(encoding="utf-8"))
+            report = check_printability(
+                part,
+                tuple(opts.get("printer") or DEFAULT_PRINTER_MM),
+                float(opts.get("min_wall") or MIN_WALL_MM),
+            )
+            result["printability"] = report.to_dict()
+            (out / "printability.json").write_text(
+                json.dumps(result["printability"], indent=2), encoding="utf-8"
+            )
         if args.brep:
             from build123d import export_brep
 
@@ -204,10 +226,13 @@ def run(args: argparse.Namespace) -> dict:
 
         if args.export:
             result["stage"] = "export"
-            from drawcad.export.exporters import export
+            from drawcad.export.exporters import export_checked
 
+            result["export_checks"] = {}
             for fmt, quality, path in args.export:
-                result["exports"][fmt] = str(export(part, fmt, path, quality))
+                written, report = export_checked(part, fmt, path, quality)
+                result["exports"][fmt] = str(written)
+                result["export_checks"][fmt] = report
 
         result["stage"] = "done"
         result["ok"] = ok
@@ -216,6 +241,8 @@ def run(args: argparse.Namespace) -> dict:
         result["traceback"] = exc.tb
     except ParamsError as exc:
         result["error"] = f"parameter block: {exc}"
+    except ExportError as exc:
+        result["error"] = str(exc)
     except Exception as exc:  # anything else is a DrawCAD problem, keep full details
         result["error"] = f"{type(exc).__name__}: {exc}"
         result["traceback"] = traceback.format_exc()
@@ -230,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--analysis")
     parser.add_argument("--measure", help="JSON file with a list of measurement specs")
     parser.add_argument("--views", help="JSON file with a list of 2D view specs (drawviews)")
+    parser.add_argument("--printability", help="JSON file with printer volume and min. wall")
     parser.add_argument("--mesh", action="store_true")
     parser.add_argument("--brep", action="store_true")
     parser.add_argument("--export", action="append", type=_parse_export, default=[])

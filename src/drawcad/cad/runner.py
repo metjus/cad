@@ -26,6 +26,7 @@ class BuildRequest:
     exports: list[tuple[str, str, Path]] = field(default_factory=list)  # (format, quality, path)
     measure: list[dict] | None = None  # measurement specs, see drawcad.cad.measure
     views: list[dict] | None = None  # 2D view specs, see drawcad.cad.drawviews
+    printability: dict | None = None  # {"printer": [x, y, z], "min_wall": mm}
     timeout_s: float = DEFAULT_TIMEOUT_S
 
 
@@ -75,6 +76,11 @@ def build_command(req: BuildRequest, python: str | None = None) -> list[str]:
         req.out_dir.mkdir(parents=True, exist_ok=True)
         views_file.write_text(json.dumps(req.views, indent=2), encoding="utf-8")
         cmd += ["--views", str(views_file)]
+    if req.printability is not None:
+        print_file = req.out_dir / "printability-request.json"
+        req.out_dir.mkdir(parents=True, exist_ok=True)
+        print_file.write_text(json.dumps(req.printability), encoding="utf-8")
+        cmd += ["--printability", str(print_file)]
     if req.mesh:
         cmd.append("--mesh")
     if req.brep:

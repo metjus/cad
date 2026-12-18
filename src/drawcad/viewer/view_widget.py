@@ -67,8 +67,8 @@ class ModelViewer(QWidget):
 
         self.vtk = QVTKRenderWindowInteractor(self)
         self.renderer = vtkRenderer()
-        self.renderer.SetBackground(0.96, 0.97, 0.98)
-        self.renderer.SetBackground2(0.83, 0.86, 0.9)
+        self.renderer.SetBackground(0.043, 0.071, 0.125)  # bottom: the app background
+        self.renderer.SetBackground2(0.13, 0.19, 0.29)  # top
         self.renderer.GradientBackgroundOn()
         self.vtk.GetRenderWindow().AddRenderer(self.renderer)
         light_kit = vtkLightKit()
@@ -212,7 +212,20 @@ class ModelViewer(QWidget):
         self.empty_label.show()
 
     def render(self) -> None:
-        self.vtk.GetRenderWindow().Render()
+        # a VTK window that was never shown has no OpenGL context yet; rendering it then
+        # crashes on Windows. It renders itself when it is first painted.
+        if self.vtk.isVisible():
+            self.vtk.GetRenderWindow().Render()
+
+    def set_background(self, bottom: tuple, top: tuple) -> None:
+        self.renderer.SetBackground(*bottom)
+        self.renderer.SetBackground2(*top)
+        self.render()
+
+    def set_units(self, units: str, decimals: int) -> None:
+        """How measured distances are shown: "mm" or "in"."""
+        self._units = units if units in ("mm", "in") else "mm"
+        self._decimals = max(0, min(6, int(decimals)))
 
     def snapshot(self, path: Path) -> None:
         """Save the 3D view as PNG (also used for screenshots in tests)."""
@@ -320,12 +333,13 @@ class ModelViewer(QWidget):
             a, b = self._measure_points
             delta = b - a
             self._add_line(a, b)
-            text = S.MEASURE_RESULT.format(
-                d=float(np.linalg.norm(delta)),
-                dx=abs(delta[0]),
-                dy=abs(delta[1]),
-                dz=abs(delta[2]),
-            )
+            units = getattr(self, "_units", "mm")
+            factor = 1 / 25.4 if units == "in" else 1.0
+            n = getattr(self, "_decimals", 3)
+            d, dx, dy, dz = (float(v) * factor for v in (np.linalg.norm(delta), *np.abs(delta)))
+            text = S.MEASURE_RESULT.format(d=d, dx=dx, dy=dy, dz=dz)
+            if units != "mm" or n != 3:
+                text = f"Distance {d:.{n}f} {units}   dX {dx:.{n}f}   dY {dy:.{n}f}   dZ {dz:.{n}f}"
             self.measure_label.setText(text)
             self.measured.emit(text)
         else:

@@ -26,7 +26,7 @@ def transcribe_task(project: Project) -> str:
     )
 
 
-def analysis_task(project: Project) -> str:
+def analysis_task(project: Project, default_tolerance: str | None = None) -> str:
     meta = project.load_meta()
     lines = [
         f"Analyse the {'technical drawing' if meta.mode == 'drawing' else 'photo'} "
@@ -37,6 +37,12 @@ def analysis_task(project: Project) -> str:
     ]
     if meta.note:
         lines += ["", f"Note from the user (purpose, material, process): {meta.note}"]
+    if default_tolerance:
+        lines += [
+            "",
+            f"If the drawing states no general tolerance, use the user's default "
+            f"'{default_tolerance}' as drawing.general_tolerance and say so in a warning issue.",
+        ]
     if project.transcription_file.exists():
         from drawcad.core.transcription import load_transcription, readings_for_analysis
 
@@ -102,6 +108,41 @@ def edit_task(
             "Read each one with the Read tool before changing anything and use what it shows; "
             "a photo shows shape and arrangement, not exact sizes, so take sizes from the request, "
             "the drawing or the analysis, and ask nothing you can see in the picture:\n"
+            + "\n".join(f"- {p}" for p in attachments)
+        )
+    return text
+
+
+def mistake_task(
+    report: str, restored_from: str | None = None, attachments: list[Path] | None = None
+) -> str:
+    """The user thinks the model is wrong somewhere and suggests where; check before fixing."""
+    text = ""
+    if restored_from:
+        text += (
+            f"Note: the user restored version {restored_from}; model.py and analysis.json now "
+            "have that content. Read them again before changing anything.\n\n"
+        )
+    text += (
+        "The user reports a mistake in the finished model. Their description is a hint "
+        "where to look, not a verified fact, and may be imprecise:\n\n"
+        f"{report.strip()}\n\n"
+        "1. Find the place they mean: zoom into the drawing there (zoom_drawing), look at the "
+        "model with draw_views and render_views, and measure it (measure).\n"
+        "2. Decide from the drawing, not from the user's words, whether the model is wrong. "
+        "Check the whole feature: position, size, side, through or blind, count, and whether "
+        "a dimension was misread in analysis.json.\n"
+        "3. If it is wrong: correct analysis.json first if a value was misread "
+        "(write_analysis), then model.py and its CHECKS; verify until PASS and compare with "
+        "draw_views again.\n"
+        "4. If the drawing shows the model is right, change nothing.\n\n"
+        "Your final message: say clearly 'Fixed:' or 'Not a mistake:' and give the reason in "
+        "one or two sentences, naming the view and dimension of the drawing you relied on."
+    )
+    if attachments:
+        text += (
+            "\n\nThe user attached pictures that show the place (a screenshot of the 3D view, "
+            "the drawing or a photo). Look at each one first:\n"
             + "\n".join(f"- {p}" for p in attachments)
         )
     return text

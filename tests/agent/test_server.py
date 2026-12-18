@@ -59,6 +59,7 @@ def test_model_phase_tools(tmp_path, phase):
     assert names == sorted(
         [
             "build",
+            "check_printability",
             "draw_views",
             "edit_model",
             "get_context",

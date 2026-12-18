@@ -8,10 +8,8 @@ from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget, QTab
 
 from drawcad.core.analysis_schema import Analysis, Dimension
 from drawcad.ui import strings_en as S
+from drawcad.ui import theme
 
-ESTIMATED_BG = QColor("#fde7cf")
-FAIL_BG = QColor("#f8d4d2")
-CHANGED_BG = QColor("#dcebfa")
 VALUE_COLUMN = 2
 
 
@@ -44,6 +42,9 @@ class DimensionTable(QTableWidget):
             | QAbstractItemView.EditTrigger.EditKeyPressed
         )
         self._editable: set[str] = set()
+        self._units = "mm"  # display units of lengths; values are always stored in mm
+        self._decimals = 3
+        self._kinds: dict[str, str] = {}
         self._original: dict[str, float | None] = {}
         self._filling = False
         self.itemChanged.connect(self._on_item_changed)
@@ -52,6 +53,20 @@ class DimensionTable(QTableWidget):
         header = self.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+
+    def set_units(self, units: str, decimals: int) -> None:
+        self._units = units if units in ("mm", "in") else "mm"
+        self._decimals = max(0, min(6, int(decimals)))
+        labels = list(S.TABLE_HEADERS)
+        for c in (VALUE_COLUMN, 4, 5):
+            labels[c] = f"{labels[c]} ({self._units})"
+        self.setHorizontalHeaderLabels(labels)
+
+    def _factor(self, dim: str) -> float:
+        """mm -> display units for lengths; angles stay in degrees."""
+        if self._units == "in" and self._kinds.get(dim) != "angle":
+            return 1 / 25.4
+        return 1.0
 
     def set_editable(self, dims: set[str]) -> None:
         self._editable = set(dims)
@@ -69,12 +84,13 @@ class DimensionTable(QTableWidget):
                 continue
             text = item.text().strip().rstrip("°").replace(",", ".")
             try:
-                value = float(text)
+                value = float(text) / self._factor(dim)
             except ValueError:
                 changes[dim] = item.text()
                 continue
             old = self._original.get(dim)
-            if old is None or abs(value - old) > 1e-12:
+            shown = None if old is None else self._shown(dim, old)
+            if old is None or (text != shown and abs(value - old) > 1e-9):
                 changes[dim] = value
         return changes
 
@@ -85,7 +101,7 @@ class DimensionTable(QTableWidget):
         self._filling = True
         try:
             dim = self._row_dim(item.row())
-            item.setBackground(CHANGED_BG if dim in changed else QColor(Qt.GlobalColor.white))
+            item.setBackground(QColor(theme.CHANGED_BG if dim in changed else theme.ROW_BG))
         finally:
             self._filling = False
         self.changes_changed.emit(changed)
@@ -98,8 +114,14 @@ class DimensionTable(QTableWidget):
             self._filling = False
         self.changes_changed.emit({})
 
+    def _shown(self, dim: str, value: float) -> str:
+        if self._factor(dim) == 1.0:
+            return f"{value:g}"
+        return f"{value * self._factor(dim):.{max(self._decimals, 4)}g}"
+
     def _fill(self, analysis: Analysis, verify_rows: list[dict] | None) -> None:
         self._original = {d.id: d.value for d in analysis.dimensions}
+        self._kinds = {d.id: d.kind for d in analysis.dimensions}
         rows_by_dim: dict[str, dict] = {}
         for row in verify_rows or []:
             # a dimension can have several checks; show the worst one
@@ -113,13 +135,14 @@ class DimensionTable(QTableWidget):
             measured = check.get("measured")
             deviation = check.get("deviation")
             unit = "°" if dim.kind == "angle" else ""
+            f, n = self._factor(dim.id), self._decimals
             values = [
                 dim.id,
                 dim.name,
-                "" if dim.value is None else f"{dim.value:g}{unit}",
+                "" if dim.value is None else f"{self._shown(dim.id, dim.value)}{unit}",
                 tolerance_text(dim, general),
-                "" if measured is None else f"{measured:.3f}",
-                "" if deviation is None else f"{deviation:+.4f}",
+                "" if measured is None else f"{measured * f:.{n}f}",
+                "" if deviation is None else f"{deviation * f:+.{n + 1}f}",
                 S.SOURCE_TEXT.get(dim.source, dim.source),
                 S.STATUS_TEXT.get(check.get("status"), check.get("status", "")),
             ]
@@ -144,7 +167,7 @@ class DimensionTable(QTableWidget):
                 if tip:
                     item.setToolTip(tip)
                 if check.get("status") in ("fail", "error", "no_check"):
-                    item.setBackground(FAIL_BG)
+                    item.setBackground(QColor(theme.FAIL_BG))
                 elif dim.source == "estimated":
-                    item.setBackground(ESTIMATED_BG)
+                    item.setBackground(QColor(theme.ESTIMATED_BG))
                 self.setItem(r, c, item)

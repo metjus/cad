@@ -1,6 +1,7 @@
 """The whole workflow with a scripted stand-in for Claude that uses the real tools."""
 
 import json
+import shutil
 import threading
 from pathlib import Path
 
@@ -8,9 +9,11 @@ import pytest
 
 from drawcad.agent_runner.base import AgentResult, AgentRun, AgentRunner, Finished, SessionStarted
 from drawcad.agent_tools.tools import ProjectTools
+from drawcad.cad.runner import BuildResult
 from drawcad.core.analysis_schema import load_analysis
 from drawcad.core.project import Project
-from drawcad.core.workflow import UserResolution, Workflow, apply_resolutions
+from drawcad.core.versions import create_version, list_versions
+from drawcad.core.workflow import UserResolution, Workflow, apply_resolutions, failure_report
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "bracket"
 
@@ -401,3 +404,122 @@ def test_redraw_poor_drawing_then_analyse_with_confirmed_readings(tmp_path):
     assert '"R2.5"' in job.prompt and '"42.8" (confirmed by the user)' in job.prompt
     assert ("app", "Using 1 enhanced page image(s).") in rec.logs
     assert project.input_images() == [page]  # not re-created from the original
+
+
+# --- phase 3: switching the AI, history restore, export gate, print check ----
+
+GOOD = (FIXTURES / "model.py").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def done_project(tmp_path):
+    project = Project.create(tmp_path, "bracket", [])
+    shutil.copy(FIXTURES / "analysis.json", project.analysis_file)
+    shutil.copy(FIXTURES / "model.py", project.model_file)
+    create_version(project, "model")
+    return project
+
+
+def test_switching_the_ai_starts_a_new_session(done_project):
+    claude = ScriptedClaude([GOOD])
+    wf = Workflow(done_project, claude)
+    wf.start_modeling()
+    wf.wait(120)
+    meta = done_project.load_meta()
+    assert meta.session_id == "sess-42" and meta.session_provider == "claude"
+
+    gpt = ScriptedClaude([GOOD, GOOD])
+    gpt.provider = "chatgpt"
+    wf.runner = gpt
+    wf.start_modeling()
+    wf.wait(120)
+    job = gpt.jobs[0]
+    assert job.new_session and job.session_id != "sess-42"
+    assert job.prompt.startswith("This project was started with another AI assistant")
+    assert done_project.load_meta().session_provider == "chatgpt"
+
+    wf.start_modeling()  # same AI again: the session is resumed
+    wf.wait(120)
+    assert not gpt.jobs[1].new_session and gpt.jobs[1].session_id == "sess-42"
+
+
+def test_export_only_after_verification_and_restore(done_project):
+    wf = Workflow(done_project, ScriptedClaude([]))
+    assert not wf.export_allowed()  # not built yet
+    assert wf.check_current().ok
+    assert wf.export_allowed()
+    good = len(list_versions(done_project))
+
+    broken = GOOD.replace("HOLE_D = 6.6", "HOLE_D = 7.6")
+    done_project.model_file.write_text(broken, encoding="utf-8")
+    create_version(done_project, "broken", author="user")
+    assert not wf.check_current().ok
+    assert not wf.export_allowed()
+
+    wf.restore(good)
+    wf.wait(120)
+    assert done_project.load_meta().state == "done"
+    assert wf.export_allowed()
+    assert done_project.model_file.read_text(encoding="utf-8") == GOOD
+    assert list_versions(done_project)[-1].label == f"restored version {good:04d}"
+    assert wf._restored_from == f"{good:04d}"
+
+
+def test_print_check_does_not_touch_the_version(done_project):
+    wf = Workflow(done_project, ScriptedClaude([]))
+    assert wf.check_current().ok
+    result = wf.check_printability((200, 200, 200), 0.8)
+    assert result.data["printability"]["fits"]
+    assert wf.export_allowed()  # the version's result.json is unchanged
+
+
+def test_failure_report_has_traceback_and_hints():
+    build = BuildResult(
+        False,
+        False,
+        {
+            "stage": "build",
+            "error": "build() failed: StdFail_NotDone: BRep_API: command not done",
+            "traceback": 'File "model.py", line 20, in build\n    fillet(...)',
+        },
+        "",
+    )
+    text = failure_report(build)
+    assert "line 20" in text and "Hint: Fillets and chamfers" in text
+
+
+def test_reported_mistake_is_checked_against_the_drawing(project, tmp_path):
+    good = (FIXTURES / "model.py").read_text(encoding="utf-8")
+    claude, rec = EditingClaude([good]), Recorder()
+    wf = _finished_project(project, claude, rec)
+    shot = tmp_path / "view.png"
+    shot.write_bytes(b"\x89PNG fake")
+    wf.start_edit("the hole on the left should be further up", attachments=[shot], mistake=True)
+    wf.wait(90)
+    assert wf.state == "done", rec.logs
+    prompt = claude.jobs[-1].prompt
+    assert "reports a mistake" in prompt and "not a verified fact" in prompt
+    assert "'Fixed:'" in prompt and "'Not a mistake:'" in prompt
+    assert any(
+        kind == "user" and text.startswith("Possible mistake: the hole on the left")
+        for kind, text in rec.logs
+    )
+
+
+class NoToleranceClaude(ScriptedClaude):
+    def analysis(self, job):
+        data = missing_analysis()
+        data["drawing"]["general_tolerance"] = None
+        self._tools(job).write_analysis(data)
+        return "No general tolerance on the drawing."
+
+
+def test_default_tolerance_fills_a_missing_one(project):
+    claude, rec = NoToleranceClaude([]), Recorder()
+    wf = Workflow(project, claude, rec, default_tolerance="ISO 2768-f")
+    wf.start_analysis()
+    wf.wait(30)
+    assert "ISO 2768-f" in claude.jobs[0].prompt
+    analysis = load_analysis(project.analysis_file)
+    assert analysis.drawing.general_tolerance == "ISO 2768-f"
+    assert any("ISO 2768-f" in text for _, text in rec.logs)

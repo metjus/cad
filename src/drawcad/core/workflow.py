@@ -121,6 +121,34 @@ def apply_resolutions(analysis: Analysis, resolutions: dict[str, UserResolution]
     return Analysis.model_validate(data)
 
 
+def describe_printability(report: dict) -> str:
+    from drawcad.cad.printability import describe
+
+    return describe(report)
+
+
+def failure_report(build: BuildResult) -> str:
+    """Everything an AI needs to repair a failed build: error, traceback, problems, hints."""
+    from drawcad.cad.hints import hints_for
+
+    data = build.data or {}
+    parts: list[str] = []
+    if data.get("error") or not data:
+        parts.append(f"Build failed at stage '{data.get('stage', '?')}': {build.error}")
+        if data.get("traceback"):
+            parts.append(data["traceback"])
+    validity = data.get("validity") or {}
+    if validity and not validity.get("ok"):
+        parts.append("Solid problems: " + "; ".join(validity.get("errors") or []))
+    if data.get("verify_summary"):
+        parts.append(data["verify_summary"])
+    if not parts:
+        parts.append(build.error or "verification failed")
+    hints = hints_for("\n".join(parts))
+    parts += [f"Hint: {h}" for h in hints]
+    return "\n".join(parts)
+
+
 class Workflow:
     def __init__(
         self,
@@ -131,8 +159,10 @@ class Workflow:
         build_timeout_s: float = 60.0,
         builder: Callable[[BuildRequest, str | None], BuildResult] = run_build,
         independent_review: bool = False,
+        default_tolerance: str | None = None,
     ):
         self.independent_review = independent_review
+        self.default_tolerance = default_tolerance  # for drawings without a general tolerance
         self.project = project
         self.runner = runner
         self.listener = listener or NullListener()
@@ -143,6 +173,7 @@ class Workflow:
         self._thread: threading.Thread | None = None
         self._current_run = None
         self._cancelled = False
+        self._restored_from: str | None = None  # told to the AI with the next change
 
     # --- state -----------------------------------------------------------
 
@@ -189,15 +220,22 @@ class Workflow:
     def _run_agent(self, phase, prompt: str, separate_session: bool = False) -> AgentResult:
         """Run Claude. All phases share one session, except a separate one (the review)."""
         meta = self.project.load_meta()
-        new_session = separate_session or meta.session_id is None
+        provider = getattr(self.runner, "provider", "claude")
+        other_provider = (meta.session_provider or "claude") != provider
+        new_session = separate_session or meta.session_id is None or other_provider
         session_id = str(uuid.uuid4()) if new_session else meta.session_id
+        if new_session and not separate_session and meta.session_id and other_provider:
+            prompt = (
+                "This project was started with another AI assistant. Look at get_context, "
+                "analysis.json and model.py (if they exist) before you continue.\n\n" + prompt
+            )
         job = AgentJob(
             phase, self.project.root, prompt, session_id=session_id, new_session=new_session
         )
 
         def on_event(event: AgentEvent) -> None:
             if isinstance(event, SessionStarted) and event.session_id and not separate_session:
-                self.project.update_meta(session_id=event.session_id)
+                self.project.update_meta(session_id=event.session_id, session_provider=provider)
             self.listener.on_agent_event(event)
 
         _, offset = self.project.read_events()
@@ -217,7 +255,7 @@ class Workflow:
             and self.project.load_meta().session_id is None
             and result.session_id
         ):
-            self.project.update_meta(session_id=result.session_id)
+            self.project.update_meta(session_id=result.session_id, session_provider=provider)
         return result
 
     def _forward_build_events(self, offset: int) -> int:
@@ -307,7 +345,9 @@ class Workflow:
                 "unreadable; a PDF or a scan at 300 dpi gives better results.",
                 "verify",
             )
-        result = self._run_agent("analysis", tasks.analysis_task(self.project))
+        result = self._run_agent(
+            "analysis", tasks.analysis_task(self.project, self.default_tolerance)
+        )
         if self._agent_failed(result):
             return
         if not self.project.analysis_file.exists():
@@ -317,6 +357,16 @@ class Workflow:
 
     def _after_analysis(self) -> None:
         analysis = load_analysis(self.project.analysis_file)
+        if self.default_tolerance and not analysis.drawing.general_tolerance:
+            data = analysis.model_dump()
+            data["drawing"]["general_tolerance"] = self.default_tolerance
+            analysis = Analysis.model_validate(data)
+            save_analysis(analysis, self.project.analysis_file)
+            self.listener.on_log(
+                f"The drawing gives no general tolerance; using your default "
+                f"{self.default_tolerance}.",
+                "app",
+            )
         if any(i.resolution and i.resolution.method == "stopped" for i in analysis.issues):
             self._set_state("stopped", "Modelling stopped because of missing data.")
         elif analysis.is_ready_for_modeling():
@@ -364,8 +414,8 @@ class Workflow:
                     self._review()
                 self._set_state("done", "The model passed verification.")
                 return
-            summary = build.data.get("verify_summary") or build.error or "verification failed"
-            self.listener.on_log(summary, "verify")
+            summary = failure_report(build)
+            self.listener.on_log(summary.split("\n", 1)[0], "verify")
             if attempt > MAX_REPAIRS:
                 break
             self._set_state("repairing", f"Repair attempt {attempt} of {MAX_REPAIRS}.")
@@ -385,15 +435,19 @@ class Workflow:
         request: str,
         restored_from: str | None = None,
         attachments: list[Path] | None = None,
+        mistake: bool = False,
     ) -> None:
-        """A change described in words (chat), optionally with pictures; Claude edits, then the
-        usual verification."""
+        """A change described in words (chat), optionally with pictures; the AI edits, then the
+        usual verification. mistake=True: the user reports an error and suggests where; the
+        AI checks it against the drawing before it changes anything."""
         if not request.strip():
             raise ValueError("describe the change")
         if not self.project.model_file.exists():
             raise ValueError("there is no model to change yet")
         copied = self._store_attachments(attachments or [])
-        self._start(lambda: self._edit(request, restored_from, attachments=copied))
+        restored_from = restored_from or self._restored_from
+        self._restored_from = None
+        self._start(lambda: self._edit(request, restored_from, attachments=copied, mistake=mistake))
 
     def _store_attachments(self, files: list[Path]) -> list[Path]:
         """Copy pictures into the project, where Claude may read them and they stay on record."""
@@ -418,13 +472,21 @@ class Workflow:
         restored_from: str | None,
         log_text: str | None = None,
         attachments: list[Path] | None = None,
+        mistake: bool = False,
     ) -> None:
         self._set_state("editing")
         line = log_text or request.strip()
+        if mistake:
+            line = "Possible mistake: " + line
         if attachments:
             line += f"  [{len(attachments)} picture{'s' if len(attachments) > 1 else ''} attached]"
         self.listener.on_log(line, "user")
-        result = self._run_agent("edit", tasks.edit_task(request, restored_from, attachments))
+        task = (
+            tasks.mistake_task(request, restored_from, attachments)
+            if mistake
+            else tasks.edit_task(request, restored_from, attachments)
+        )
+        result = self._run_agent("edit", task)
         if self._agent_failed(result):
             return
         self._verify_and_repair()
@@ -510,7 +572,7 @@ class Workflow:
         if build.ok:
             self._set_state("done", f"Rebuilt with {names}; all dimensions pass.")
         else:
-            summary = build.data.get("verify_summary") or build.error or "verification failed"
+            summary = failure_report(build).split("\n", 1)[0]
             self.listener.on_log(summary, "verify")
             self._set_state(
                 "failed",
@@ -624,3 +686,63 @@ class Workflow:
             timeout_s=self.build_timeout_s * 2,
         )
         return self._build(req, self.python)
+
+    def check_printability(
+        self, printer: tuple[float, float, float] | None = None, min_wall: float | None = None
+    ) -> BuildResult:
+        """3D printing advice for the current version (no AI)."""
+        version = current_version(self.project)
+        if version is None or not self.project.model_file.exists():
+            raise ValueError("there is no model to check")
+        opts: dict = {}
+        if printer:
+            opts["printer"] = list(printer)
+        if min_wall:
+            opts["min_wall"] = min_wall
+        req = BuildRequest(
+            model=self.project.model_file,
+            out_dir=self.project.internal_dir / "printability",
+            mesh=False,
+            printability=opts,
+            timeout_s=self.build_timeout_s * 2,
+        )
+        return self._build(req, self.python)
+
+    # --- version history ----------------------------------------------------
+
+    def restore(self, number: int) -> None:
+        """Make an old version current (as a new version), then build and verify it."""
+        from drawcad.core.versions import restore_version
+
+        if self.busy():
+            raise WorkflowBusy("another step is still running")
+        version = restore_version(self.project, number)
+        self._restored_from = f"{number:04d}"
+        self.listener.on_log(f"Restored version {number:04d} as {version.name}.", "app")
+        self._start(self._check_restored)
+
+    def _check_restored(self) -> None:
+        if not self.project.model_file.exists():
+            if self.project.analysis_file.exists():
+                analysis = load_analysis(self.project.analysis_file)
+                if analysis.is_ready_for_modeling():
+                    self._set_state("stopped", "Restored an analysis without a model.")
+                else:
+                    self._set_state("needs_input", "Restored an analysis with missing values.")
+            else:
+                self._set_state("new", "Restored a version without analysis or model.")
+            return
+        self._set_state("verifying", "Checking the restored version.")
+        build = self.check_current()
+        self.listener.on_result(build)
+        if build.ok:
+            self._set_state("done", "The restored version passes verification.")
+        else:
+            self.listener.on_log(failure_report(build).split("\n", 1)[0], "verify")
+            self._set_state("failed", "The restored version fails verification.")
+
+    def export_allowed(self) -> bool:
+        """Only a version that passed verification is exported."""
+        version = current_version(self.project)
+        result = version.result() if version else None
+        return bool(result and result.get("ok") and result.get("verify"))
