@@ -212,7 +212,10 @@ class ModelViewer(QWidget):
         self.empty_label.show()
 
     def render(self) -> None:
-        self.vtk.GetRenderWindow().Render()
+        # a VTK window that was never shown has no OpenGL context yet; rendering it then
+        # crashes on Windows. It renders itself when it is first painted.
+        if self.vtk.isVisible():
+            self.vtk.GetRenderWindow().Render()
 
     def set_background(self, bottom: tuple, top: tuple) -> None:
         self.renderer.SetBackground(*bottom)
